@@ -86,9 +86,17 @@ select t.falha('devolução exige motivo', format($$select public.adjust_volume(
 select id vl from public.volume_labels where packaging_volume_id=:'vp' and state in ('received','stored') limit 1 \gset
 select public.check_volume(:'vl',(select jsonb_agg(jsonb_build_object('material_id',material_id,'quantity',1)) from public.packaging_volume_items where packaging_volume_id=:'vp')) ck \gset
 select t.ok('conferência interna acusa falta de peça e tira do disponível', :'ck'='divergent' and (select (x->>'free')::int from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'vp')=0);
+-- consultas das fases 5 e 6
+select t.ok('linha do tempo termina igual à situação atual', (select sum((m->>2)::int)=(select sum((x->>'received')::int) from jsonb_array_elements(public.towers_overview(:'p1')) x) and sum((m->>3)::int)=(select sum((x->>'shipped')::int) from jsonb_array_elements(public.towers_overview(:'p1')) x) and sum((m->>4)::int)=(select sum((x->>'delivered')::int) from jsonb_array_elements(public.towers_overview(:'p1')) x) from jsonb_array_elements(public.timeline(:'p1')->'material') m));
+select t.ok('linha do tempo traz os apontamentos nas datas informadas', (select count(*)=2 and bool_or((a->>0)::date=current_date-1 and (a->>3)::numeric=100) from jsonb_array_elements(public.timeline(:'p1')->'assembly') a));
+select t.ok('coordenadas saem sem conversão, uma por torre', jsonb_array_length(public.line_geometry(:'p1'))=jsonb_array_length(public.towers_overview(:'p1')));
+select t.ok('relatório de volumes: pátio é parte do total', jsonb_array_length(public.labels_report(:'p1',true)) between 1 and jsonb_array_length(public.labels_report(:'p1',false))-1);
+select t.ok('movimentações completas e período respeitado', jsonb_array_length(public.movements_report(:'p1',null,null))=(select count(*) from public.inventory_movements where project_id=:'p1') and public.movements_report(:'p1','2001-01-01','2001-01-02')='[]');
+select t.ok('peças faltantes separam pendência e diferença de conferência', (select sum((x->>'pending')::numeric)>0 and sum((x->>'short')::numeric)>0 from jsonb_array_elements(public.missing_items(:'p1')) x));
 reset role;
 select t.como('eng@t'); set role authenticated;
 select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p1') is null and public.volumes_overview(:'p1') is null and public.search_labels(:'p1','{}') is null and public.tower_sheet(:'t11') is null);
+select t.ok('outro projeto: 3D, 4D e relatórios vazios', public.line_geometry(:'p1') is null and public.timeline(:'p1') is null and public.labels_report(:'p1',false) is null and public.movements_report(:'p1',null,null) is null and public.missing_items(:'p1') is null and public.assembly_report(:'p1') is null);
 select t.falha('outro projeto: não recebe material', format($$select public.register_receipt(pg_temp.rec2('%s'))$$,:'p1'), '');
 select t.falha('outro projeto: não libera torre', format($$select public.release_tower('%s','x')$$,:'t12'), 'não permite');
 reset role; set role anon;

@@ -29,3 +29,6 @@
   .slide-in { animation: slide .16s ease-out; }
   @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 }
+.tower-tip { padding: 0 4px; border: 0; background: #ffffffdd; color: #1a1f2e; font-size: 11px; font-weight: 600; line-height: 16px; box-shadow: none; }
+.tower-tip::before { display: none; }
+.leaflet-container.leaflet-container { background: #eef2f5; font: inherit; }

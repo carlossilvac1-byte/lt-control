@@ -3,18 +3,19 @@ import { createRoot } from 'react-dom/client';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import './index.css';
-import { Layout, MODULES } from './components/Layout';
+import { Layout } from './components/Layout';
 import { FeedbackProvider, State } from './components/ui';
 import { AccessPending, AuthPage, NewPassword, NotConfigured } from './features/auth';
 import { Admin } from './features/admin';
 import { Assembly } from './features/assembly';
 import { Composition } from './features/composition';
 import { Dashboard } from './features/dashboard';
-import { Planned } from './features/planned';
 import { ProjectsModule } from './features/projects';
 import { Receiving } from './features/receiving';
+import { Reports } from './features/reports';
 import { Shipping } from './features/shipping';
 import { Stock } from './features/stock';
+import { Twin } from './features/twin';
 import { AuthProvider, ProjectProvider, useAuth, useMe } from './lib/session';
 import { isConfigured } from './lib/supabase';
 
@@ -40,7 +41,8 @@ function App() {
           <Route path="expedicao" element={<Shipping />} />
           <Route path="montagem" element={<Assembly />} />
           {me.data.is_admin && <Route path="administracao/:tab?" element={<Admin />} />}
-          {MODULES.filter((m) => m.planned).map((m) => <Route key={m.path} path={m.path.slice(1)} element={<Planned module={m} />} />)}
+          <Route path="ambiente-3d/:tab?" element={<Twin />} />
+          <Route path="relatorios" element={<Reports />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

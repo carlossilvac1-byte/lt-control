@@ -8,20 +8,18 @@ import { useCurrentProject, useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import { Modal } from './ui';
 
-export type Module = { path: string; label: string; icon: LucideIcon; phase: number; planned?: string[]; admin?: boolean };
+export type Module = { path: string; label: string; icon: LucideIcon; admin?: boolean };
 export const MODULES: Module[] = [
-  { path: '/', label: 'Dashboard', icon: LayoutDashboard, phase: 1 },
-  { path: '/projetos', label: 'Projetos e Engenharia', icon: FolderCog, phase: 1 },
-  { path: '/composicao', label: 'Composição de Torres', icon: TowerControl, phase: 2 },
-  { path: '/operacao', label: 'Operação Logística', icon: PackageCheck, phase: 3 },
-  { path: '/estoque', label: 'Estoque e Pátio', icon: Boxes, phase: 3 },
-  { path: '/expedicao', label: 'Expedição e Transporte', icon: Truck, phase: 3 },
-  { path: '/montagem', label: 'Montagem', icon: HardHat, phase: 4 },
-  { path: '/ambiente-3d', label: 'Ambiente 3D/4D', icon: Cuboid, phase: 5,
-    planned: ['Mapa geográfico da linha', 'Pátio e torres em 3D', 'Linha do tempo com os registros reais'] },
-  { path: '/relatorios', label: 'Relatórios', icon: FileBarChart, phase: 6,
-    planned: ['Relatórios em Excel e PDF', 'Composição, recebimento, estoque, expedição e montagem', 'Histórico de revisões'] },
-  { path: '/administracao', label: 'Administração', icon: Settings, phase: 1, admin: true },
+  { path: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { path: '/projetos', label: 'Projetos e Engenharia', icon: FolderCog },
+  { path: '/composicao', label: 'Composição de Torres', icon: TowerControl },
+  { path: '/operacao', label: 'Operação Logística', icon: PackageCheck },
+  { path: '/estoque', label: 'Estoque e Pátio', icon: Boxes },
+  { path: '/expedicao', label: 'Expedição e Transporte', icon: Truck },
+  { path: '/montagem', label: 'Montagem', icon: HardHat },
+  { path: '/ambiente-3d', label: 'Ambiente 3D/4D', icon: Cuboid },
+  { path: '/relatorios', label: 'Relatórios', icon: FileBarChart },
+  { path: '/administracao', label: 'Administração', icon: Settings, admin: true },
 ];
 
 function QuickSearch({ onClose }: { onClose: () => void }) {
@@ -76,9 +74,9 @@ export function Layout() {
       <aside className={`fixed inset-y-0 left-0 z-30 w-64 bg-navy text-slate-300 flex flex-col transition-transform lg:translate-x-0 ${menu ? '' : '-translate-x-full max-lg:invisible'}`}>
         <div className="h-14 px-4 flex items-center gap-2.5 text-white text-lg font-semibold"><img src="./icone.svg" alt="" className="size-8" />LT Control</div>
         <nav aria-label="Módulos" className="grow overflow-y-auto py-2">
-          {MODULES.filter((m) => !m.admin || me?.is_admin).map(({ path, label, icon: Icon, planned }) => (
+          {MODULES.filter((m) => !m.admin || me?.is_admin).map(({ path, label, icon: Icon }) => (
             <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenu(false)}
-              className={({ isActive }) => `flex items-center gap-3 mx-2 px-3 h-10 rounded whitespace-nowrap ${isActive ? 'bg-petrol text-white font-semibold' : 'hover:bg-white/5 hover:text-white'} ${planned && !isActive ? 'text-slate-400' : ''}`}>
+              className={({ isActive }) => `flex items-center gap-3 mx-2 px-3 h-10 rounded whitespace-nowrap ${isActive ? 'bg-petrol text-white font-semibold' : 'hover:bg-white/5 hover:text-white'}`}>
               <Icon size={17} strokeWidth={1.75} />{label}
             </NavLink>
           ))}

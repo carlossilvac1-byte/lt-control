@@ -33,3 +33,10 @@ Em banco que já tem a Fase 1, execute `supabase/scripts/atualizar-fases-2-a-4.s
 3. *Composição de Torres > Regras por tipo*: nas estaiadas, informe a altura do mastro sem extensão. Revise e aprove as regras.
 4. *Estoque e Pátio > Locais do pátio*: cadastre ruas, quadras e posições.
 5. *Operação Logística*: registre os recebimentos.
+
+## Atualização para as Fases 5 e 6
+
+Execute `supabase/migrations/20261227220000_fase5_6_consultas.sql` uma vez no *SQL Editor*. São apenas consultas novas: nenhuma tabela muda.
+
+- **Mapa:** confirme o sistema de referência em *Projetos e Engenharia > editar projeto*. Sem isso, a linha aparece só em planta UTM.
+- **Pátio 3D:** informe posição e dimensões em *Estoque e Pátio > Locais do pátio*.

@@ -2,7 +2,7 @@
 
 Gestão logística, composição e montagem de linhas de transmissão. React + TypeScript + Supabase.
 
-**Situação:** Fases 1 a 4 em uso (fundação, engenharia, logística e montagem). Faltam a 5 (mapa, 3D e 4D) e a 6 (relatórios). Arquitetura em `docs/ARQUITETURA.md`, instalação em `docs/ATIVACAO.md`.
+**Situação:** Fases 1 a 6 prontas (fundação, engenharia, logística, montagem, ambiente 3D/4D e relatórios). Arquitetura em `docs/ARQUITETURA.md`, instalação em `docs/ATIVACAO.md`.
 
 ```
 npm ci
@@ -25,4 +25,4 @@ npm run dev
 - Situações usam `config_options.stage` nas regras, nunca o nome exibido.
 - Nenhum dado de obra, senha ou chave privada entra no repositório.
 
-`src/features` telas · `src/components` peças comuns · `src/importers` leitura da lista de construção e das matrizes · `src/lib` acesso a dados e sessão · `supabase/migrations` banco · `tests/e2e` navegador
+`src/features` telas · `src/components` peças comuns · `src/three` cenas 3D · `src/reports` saída em Excel e PDF · `src/importers` leitura da lista de construção e das matrizes · `src/lib` acesso a dados e sessão · `supabase/migrations` banco · `tests/e2e` navegador

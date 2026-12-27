@@ -16,3 +16,6 @@ O documento completo, com conflitos, regras do motor e critérios de validação
 - **Listas:** `label` é do usuário; `stage` é o significado fixo usado nas regras.
 - **Storage:** bucket privado `project-files`, caminho `<project_id>/<tipo>/<arquivo>`, id comparado como texto.
 - **Coordenadas:** `projects.crs_epsg` nulo bloqueia a conversão de UTM.
+- **Ambiente 3D/4D:** Leaflet no mapa e Three.js no 3D, carregados só quando a tela abre. A torre é desenhada por medidas da lista e sempre identificada como representação simplificada. O 4D soma reservas, saídas, entregas, devoluções e apontamentos (`public.timeline`); nada é estimado.
+- **Serviços externos do mapa:** com o datum confirmado, o navegador pede imagens ao OpenStreetMap ou à Esri, que passam a conhecer a região consultada. Nenhum dado de torre é enviado.
+- **Relatórios:** montados no navegador com as mesmas linhas da tela (`src/reports`), sem serviço externo.

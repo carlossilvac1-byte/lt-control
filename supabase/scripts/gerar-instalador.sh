@@ -11,6 +11,6 @@ cd "$(dirname "$0")/.."
 {
   echo "-- LT Control · atualização da Fase 1 para as Fases 2, 3 e 4. Arquivo gerado: não edite. Roda uma vez, inteiro ou não altera nada."
   echo "begin;"
-  cat migrations/202612272*.sql
+  cat migrations/2026122720*.sql migrations/2026122721*.sql
   echo "commit;"
 } > scripts/atualizar-fases-2-a-4.sql
