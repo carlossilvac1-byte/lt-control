@@ -8,3 +8,9 @@ cd "$(dirname "$0")/.."
   cat migrations/*.sql
   echo "commit;"
 } > scripts/instalar-banco.sql
+{
+  echo "-- LT Control · atualização da Fase 1 para as Fases 2, 3 e 4. Arquivo gerado: não edite. Roda uma vez, inteiro ou não altera nada."
+  echo "begin;"
+  cat migrations/202612272*.sql
+  echo "commit;"
+} > scripts/atualizar-fases-2-a-4.sql

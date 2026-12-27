@@ -38,6 +38,18 @@ http.createServer(async (req, res) => {
     }
     return json(res, 200, {});
   }
+  if (url.pathname.startsWith('/storage/v1/object')) {
+    // Depósito simulado: guarda só o nome do arquivo, passando pelas políticas reais do banco.
+    const path = decodeURIComponent(url.pathname.slice(18)).replace(/^\/(sign\/)?/, '').replace('project-files/', '');
+    const claims = JSON.parse(Buffer.from((req.headers.authorization ?? '').split('.')[1] ?? 'e30', 'base64url'));
+    const c = await db.connect();
+    try {
+      await c.query('begin'); await c.query('set local role authenticated'); await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
+      if (url.pathname.includes('/sign/')) { const { rows } = await c.query('select 1 from storage.objects where name = $1', [path]); return json(res, rows.length ? 200 : 404, { signedURL: '/arquivo' }); }
+      await c.query("insert into storage.objects(bucket_id,name) values ('project-files',$1)", [path]); await c.query('commit');
+      return json(res, 200, { Key: path, Id: randomUUID(), path });
+    } catch (e) { return json(res, 403, { statusCode: '403', error: 'Unauthorized', message: e.message }); } finally { await c.query('rollback'); c.release(); }
+  }
   const headers = { ...req.headers }; delete headers.host; if (!headers.authorization?.includes('.')) delete headers.authorization;
   const p = http.request({ port: 54322, method: req.method, path: req.url.replace('/rest/v1', ''), headers }, (r) => { res.writeHead(r.statusCode, { ...r.headers, ...cors }); r.pipe(res); });
   p.on('error', () => json(res, 502, { message: 'rest indisponível' })); p.end(raw);

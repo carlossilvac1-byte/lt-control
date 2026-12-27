@@ -108,7 +108,7 @@ reset role;
 select t.ok('RLS ativo em todas as tabelas', not exists (select 1 from pg_tables where schemaname='public' and not rowsecurity));
 select t.ok('nenhuma tabela liberada para visitante', not exists (select 1 from information_schema.role_table_grants where table_schema='public' and grantee='anon'));
 
-\o
+\ir phases.sql
 \pset footer off
 \pset tuples_only on
 select case when ok then '  ok   ' else ' FALHA ' end || nome || case when ok then '' else ' -> '||coalesce(detalhe,'') end from t.r order by n;

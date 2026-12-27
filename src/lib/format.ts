@@ -20,3 +20,6 @@ export const CRS = [
   ...zones(32700, 'WGS 84', 21, 25),
 ];
 export const crsLabel = (epsg: number | null) => CRS.find((c) => c.epsg === epsg)?.label ?? (epsg ? `EPSG:${epsg}` : '');
+
+/** Quantidade com o substantivo no número certo: "1 volume", "7 volumes". */
+export const qty = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`;

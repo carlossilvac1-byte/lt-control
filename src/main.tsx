@@ -7,9 +7,14 @@ import { Layout, MODULES } from './components/Layout';
 import { FeedbackProvider, State } from './components/ui';
 import { AccessPending, AuthPage, NewPassword, NotConfigured } from './features/auth';
 import { Admin } from './features/admin';
+import { Assembly } from './features/assembly';
+import { Composition } from './features/composition';
 import { Dashboard } from './features/dashboard';
 import { Planned } from './features/planned';
-import { Projects } from './features/projects';
+import { ProjectsModule } from './features/projects';
+import { Receiving } from './features/receiving';
+import { Shipping } from './features/shipping';
+import { Stock } from './features/stock';
 import { AuthProvider, ProjectProvider, useAuth, useMe } from './lib/session';
 import { isConfigured } from './lib/supabase';
 
@@ -28,7 +33,12 @@ function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />
-          <Route path="projetos" element={<Projects />} />
+          <Route path="projetos/:tab?" element={<ProjectsModule />} />
+          <Route path="composicao/:tab?" element={<Composition />} />
+          <Route path="operacao" element={<Receiving />} />
+          <Route path="estoque/:tab?" element={<Stock />} />
+          <Route path="expedicao" element={<Shipping />} />
+          <Route path="montagem" element={<Assembly />} />
           {me.data.is_admin && <Route path="administracao/:tab?" element={<Admin />} />}
           {MODULES.filter((m) => m.planned).map((m) => <Route key={m.path} path={m.path.slice(1)} element={<Planned module={m} />} />)}
           <Route path="*" element={<Navigate to="/" replace />} />

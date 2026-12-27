@@ -1,4 +1,4 @@
-# Ativação da Fase 1
+# Ativação
 
 1. **Supabase:** crie um projeto novo, só para o LT Control, na região São Paulo.
 2. **Banco:** em *SQL Editor*, cole o conteúdo de `supabase/scripts/instalar-banco.sql` e execute uma vez. O arquivo roda inteiro ou não altera nada.
@@ -21,3 +21,15 @@ Os arquivos do Storage precisam de cópia própria. Nunca guarde o backup no rep
 - [ ] Alterar uma permissão em *Perfis e permissões* muda o que o usuário consegue fazer.
 - [ ] Situação criada em *Situações e listas* aparece no cadastro do projeto.
 - [ ] Auditoria mostra quem alterou, quando e o valor anterior.
+
+## Atualização da Fase 1 para as Fases 2 a 4
+
+Em banco que já tem a Fase 1, execute `supabase/scripts/atualizar-fases-2-a-4.sql` uma vez no *SQL Editor*. Instalação nova usa só o `instalar-banco.sql`.
+
+## Primeira carga de um projeto
+
+1. *Projetos e Engenharia > Lista de construção*: envie o Excel, escolha a aba vigente, confira os avisos e confirme.
+2. *Matrizes de embalagem*: envie uma matriz por tipo de torre (PDF com texto ou o modelo em Excel) e aprove.
+3. *Composição de Torres > Regras por tipo*: nas estaiadas, informe a altura do mastro sem extensão. Revise e aprove as regras.
+4. *Estoque e Pátio > Locais do pátio*: cadastre ruas, quadras e posições.
+5. *Operação Logística*: registre os recebimentos.

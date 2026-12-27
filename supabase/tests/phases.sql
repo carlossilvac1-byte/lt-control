@@ -1,0 +1,98 @@
+-- Regras das Fases 2 a 4, com torres e matriz fictícias.
+\o /dev/null
+\set QUIET on
+select t.como('admin@t'); set role authenticated;
+select id p1 from public.projects where code='P2' \gset
+select id l1 from public.lots where project_id=:'p1' \gset
+reset role;
+insert into storage.objects(bucket_id,name) select 'project-files', :'p1'||'/listas/'||g from generate_series(1,9) g;
+create function t.arq(p text, n int) returns jsonb language sql as $$ select jsonb_build_object('name','f'||n,'path',p||'/listas/'||n,'size',10,'type','x','sha256',repeat(n::text,64)) $$;
+create function t.vol(c text, cfg text, m numeric, i int, t int, w numeric) returns jsonb language sql as $$
+  select jsonb_build_object('label','EMB T ('||cfg||') (VOL.'||i||'/'||t||')','configuration',cfg,'category',c,'measure',m,'index',i,'total',t,'weight',w,'pieces',2,'items',jsonb_build_array(jsonb_build_object('code',left(md5(cfg||i),4),'description','L 40','quantity',2,'unitWeight',w/2,'totalWeight',w,'page',1))) $$;
+grant execute on all functions in schema t to authenticated;
+select t.como('admin@t'); set role authenticated;
+create function pg_temp.lista(ext numeric, legc numeric, mais boolean) returns jsonb language sql as $$ select jsonb_build_array(
+  jsonb_build_object('row',1,'order',1,'number','1/1','type','AA','extension',ext,'legA',3,'legB',3,'legC',legc,'legD',3),
+  jsonb_build_object('row',2,'order',2,'number','1/2','type','AA','extension',0,'legA',3,'legB',3,'legC',3,'legD',3),
+  jsonb_build_object('row',3,'order',3,'number','2/1','type','EE','mastE',37.5,'mastF',36)) || case when mais then '[{"row":4,"order":4,"number":"9/9","type":"AA","extension":6,"legA":75,"legB":3,"legC":3,"legD":3}]'::jsonb else '[]'::jsonb end $$;
+select t.falha('lista sem revisão', format($$select public.confirm_construction_list('%s','%s',t.arq('%s',1),'{}',pg_temp.lista(6,3,true),null)$$,:'p1',:'l1',:'p1'), 'Informe a revisão');
+select public.confirm_construction_list(:'p1',:'l1',t.arq(:'p1',1),'{"revision":"0A","document":"DOC"}',pg_temp.lista(6,3,true),null) r1 \gset
+select t.ok('lista confirmada: 4 torres, bloqueadas por falta de matriz', (:'r1')::jsonb @> '{"added":4,"blocked":4,"calculated":0}');
+select t.falha('mesma revisão não entra duas vezes', format($$select public.confirm_construction_list('%s','%s',t.arq('%s',2),'{"revision":"0A","document":"DOC"}',pg_temp.lista(6,3,true),(select id from public.engineering_revisions where status='effective' and project_id='%s'))$$,:'p1',:'l1',:'p1',:'p1'), 'já foi importada');
+select t.falha('conferência desatualizada é recusada', format($$select public.confirm_construction_list('%s','%s',t.arq('%s',2),'{"revision":"0B","document":"DOC"}',pg_temp.lista(6,3,true),null)$$,:'p1',:'l1',:'p1'), 'Outra revisão');
+select t.falha('arquivo que não chegou é recusado', format($$select public.import_matrix('%s','{"name":"x","path":"%s/nao/existe","size":1,"sha256":"%s"}','{"type":"AA"}','[{}]')$$,:'p1',:'p1',repeat('9',64)), 'não chegou');
+select public.import_matrix(:'p1',t.arq(:'p1',3),'{"type":"aa","family":"self_supporting"}',jsonb_build_array(t.vol('base','TORRE BASICA - AA',null,1,2,100),t.vol('base','TORRE BASICA - AA',null,2,2,50),t.vol('extension','EXT 6,0M - AA',6,1,1,40),t.vol('leg','PERNA 3,0M - AA',3,1,1,10))) m1 \gset
+select t.ok('matriz em conferência não calcula nada', not exists (select 1 from public.tower_compositions where project_id=:'p1' and status='calculated'));
+select public.decide_matrix(:'m1',true) r2 \gset
+select t.ok('regras sugeridas aguardam aprovação', (:'r2')::jsonb @> '{"calculated":0}' and exists (select 1 from public.tower_compositions where status='blocked' and blocked_reasons::text like '%aguardam aprovação%'));
+select public.approve_rules((select id from public.tower_types where project_id=:'p1' and code='AA')) r3 \gset
+select t.ok('autoportante calculada após aprovação', (:'r3')::jsonb @> '{"calculated":2,"blocked":2}');
+select t.ok('peso: básica + extensão + 4 pernas', (select expected_weight_kg from public.tower_compositions c join public.tower_revisions r on r.id=c.tower_revision_id join public.towers t on t.id=r.tower_id where t.number='1/1' and c.status='calculated')=230);
+select t.ok('extensão zero não pede volume', (select expected_weight_kg from public.tower_compositions c join public.tower_revisions r on r.id=c.tower_revision_id join public.towers t on t.id=r.tower_id where t.number='1/2' and c.status='calculated')=190);
+select t.ok('perna fora da matriz bloqueia com motivo', exists (select 1 from public.tower_compositions where status='blocked' and blocked_reasons::text like '%Perna A de 75 m sem volume%'));
+select public.import_matrix(:'p1',t.arq(:'p1',4),'{"type":"EE","family":"guyed"}',jsonb_build_array(t.vol('base','TORRE BASICA - EE P/ MASTRO',null,1,1,1000),t.vol('extension','EXT 4,5M - EE',4.5,1,1,45),t.vol('extension','EXT 6,0M - EE',6,1,1,60))) m2 \gset
+select public.decide_matrix(:'m2',true);
+select t.ok('estaiada pede a altura do mastro', exists (select 1 from public.tower_compositions where status='blocked' and blocked_reasons::text like '%altura do mastro sem extensão%'));
+select public.set_tower_type((select id from public.tower_types where project_id=:'p1' and code='EE'),'guyed',25.5);
+select public.approve_rules((select id from public.tower_types where project_id=:'p1' and code='EE'));
+-- E: 12 m = 2×6; F: 10,5 m = 6 + 4,5; básica por mastro × 2
+select t.ok('estaiada: 2 básicas + 3×6 + 1×4,5', (select expected_weight_kg from public.tower_compositions c join public.tower_revisions r on r.id=c.tower_revision_id join public.towers t on t.id=r.tower_id where t.number='2/1' and c.status='calculated')=2225);
+select id rv from public.engineering_revisions where status='effective' and project_id=:'p1' \gset
+select public.confirm_construction_list(:'p1',:'l1',t.arq(:'p1',5),'{"revision":"0B","document":"DOC"}',pg_temp.lista(0,3,false),:'rv') r4 \gset
+select t.ok('nova revisão compara torre a torre', (:'r4')::jsonb @> '{"changed":1,"unchanged":2,"removed":1}');
+select t.ok('revisão anterior preservada', (select status from public.engineering_revisions where id=:'rv')='superseded' and (select count(*) from public.tower_revisions where revision_id=:'rv')=4);
+select t.ok('mudança registrada com antes e depois', public.revision_changes((select id from public.engineering_revisions where status='effective' and project_id=:'p1'))->0->'fields'->0 @> '{"field":"extension_m","from":6.00,"to":0.00}');
+-- recebimento
+select id t11 from public.towers where project_id=:'p1' and number='1/1' \gset
+select id t12 from public.towers where project_id=:'p1' and number='1/2' \gset
+select id vb1 from public.packaging_volumes where project_id=:'p1' and configuration='TORRE BASICA - AA' and volume_index=1 \gset
+select id vb2 from public.packaging_volumes where project_id=:'p1' and configuration='TORRE BASICA - AA' and volume_index=2 \gset
+select id vp from public.packaging_volumes where project_id=:'p1' and configuration='PERNA 3,0M - AA' \gset
+select id kd from public.config_options where code='street' \gset
+select public.save_locations(:'p1', jsonb_build_array(jsonb_build_object('code','r1','kind_id',:'kd')));
+select id loc from public.inventory_locations where project_id=:'p1' \gset
+select gen_random_uuid() rid \gset
+create function pg_temp.rec(i uuid, p uuid, l jsonb) returns jsonb language sql as $$ select jsonb_build_object('id',i,'project_id',p,'received_on',current_date-1,'invoice','123','lines',l) $$;
+select public.register_receipt(pg_temp.rec(:'rid',:'p1',jsonb_build_array(jsonb_build_object('volume_id',:'vb1','copies',1,'location_id',:'loc'),jsonb_build_object('volume_id',:'vb2','copies',1),jsonb_build_object('volume_id',:'vp','copies',5),jsonb_build_object('label','abc-1')))) r5 \gset
+select t.ok('recebimento de volumes iguais gera identificação', (:'r5')::jsonb @> '{"volumes":8}' and jsonb_array_length((:'r5')::jsonb->'codes')=7);
+select t.ok('reenviar o mesmo recebimento não duplica', public.register_receipt(pg_temp.rec(:'rid',:'p1','[{"label":"zz"}]')) @> '{"repeated":true}' and (select count(*) from public.volume_labels where receipt_id=:'rid')=8);
+select t.falha('etiqueta repetida é recusada', format($$select public.register_receipt(pg_temp.rec(gen_random_uuid(),'%s','[{"label":"ABC-1"}]'))$$,:'p1'), 'já foi recebida');
+select t.ok('alertas de volume não identificado e sem local', public.project_alerts(:'p1') @> '{"unidentified":1,"no_location":7}');
+select public.allocate_towers(:'p1',array[:'t11',:'t12']::uuid[],true) r6 \gset
+select t.ok('distribuição atende só a torre que fecha o kit', (:'r6')::jsonb = '{"volumes":6,"towers":1}');
+select t.ok('estoque livre desconta reservas', (select (x->>'free')::int from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'vp')=1);
+select t.falha('volume reservado não vai para outra torre', format($$select public.reserve_volumes('%s',(select array_agg(volume_label_id) from (select volume_label_id from public.inventory_reservations where project_id='%s' limit 1) z))$$,:'t12',:'p1'), 'já está reservado');
+select t.falha('torre recusa volume que não precisa', format($$select public.reserve_volumes('%s',(select array_agg(id) from (select id from public.volume_labels where packaging_volume_id='%s' and id not in (select volume_label_id from public.inventory_reservations) limit 1) z))$$,:'t11',:'vp'), 'não precisa');
+-- expedição
+select gen_random_uuid() sid \gset
+select public.save_shipment(jsonb_build_object('id',:'sid','project_id',:'p1','towers',jsonb_build_array(:'t11')));
+select t.falha('saída exige destino e placa', format($$select public.advance_shipment('%s',(select id from public.config_options where code='in_transit'),null,null)$$,:'sid'), 'destino e placa');
+select public.save_shipment(jsonb_build_object('id',:'sid','project_id',:'p1','destination','Torre 1/1','plate','abc1d23'));
+select t.falha('entrega antes da saída', format($$select public.advance_shipment('%s',(select id from public.config_options where code='delivered'),null,null)$$,:'sid'), 'Confirme a saída');
+select public.advance_shipment(:'sid',(select id from public.config_options where code='in_transit'),null,null);
+select t.ok('saída baixa o estoque e mantém a torre atendida', (select bool_and(state='shipped' and location_id is null) from public.volume_labels where id in (select volume_label_id from public.shipment_items where shipment_id=:'sid')) and (select x @> '{"received":6,"shipped":6}' from jsonb_array_elements(public.towers_overview(:'p1')) x where x->>'number'='1/1'));
+select t.falha('ordem que saiu não muda', format($$select public.save_shipment(jsonb_build_object('id','%s','project_id','%s'))$$,:'sid',:'p1'), 'já saiu');
+select public.advance_shipment(:'sid',(select id from public.config_options where code='delivered'),null,null);
+-- montagem
+select t.ok('expedir e entregar não monta a torre', not exists (select 1 from public.assembly_records where tower_id=:'t11'));
+select t.falha('apontar montagem exige liberação', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','status_id',(select id from public.config_options where code='in_progress'),'reference_date',current_date-1,'started_on',current_date-1,'progress',10))$$,:'t11'), 'Libere a torre');
+select t.falha('liberar torre incompleta exige justificativa', format($$select public.release_tower('%s','')$$,:'t12'), 'justificativa');
+select public.release_tower(:'t11','');
+select t.falha('concluir exige 100%', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','version',2,'status_id',(select id from public.config_options where code='done'),'reference_date',current_date-1,'started_on',current_date-2,'progress',90))$$,:'t11'), '100%');
+select t.falha('data futura é recusada', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','version',2,'status_id',(select id from public.config_options where code='in_progress'),'reference_date',current_date+9,'started_on',current_date-2,'progress',9))$$,:'t11'), 'futuras');
+select public.record_assembly(jsonb_build_object('tower_id',:'t11','version',2,'status_id',(select id from public.config_options where code='done'),'reference_date',current_date-1,'started_on',current_date-2,'finished_on',current_date-1,'progress',100,'team','A'));
+select t.ok('histórico guarda liberação e conclusão', jsonb_array_length(public.tower_sheet(:'t11')->'records')=2);
+select t.falha('devolução exige motivo', format($$select public.adjust_volume((select volume_label_id from public.shipment_items where shipment_id='%s' limit 1),'return',null,null,'')$$,:'sid'), 'justificativa');
+select id vl from public.volume_labels where packaging_volume_id=:'vp' and state in ('received','stored') limit 1 \gset
+select public.check_volume(:'vl',(select jsonb_agg(jsonb_build_object('material_id',material_id,'quantity',1)) from public.packaging_volume_items where packaging_volume_id=:'vp')) ck \gset
+select t.ok('conferência interna acusa falta de peça e tira do disponível', :'ck'='divergent' and (select (x->>'free')::int from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'vp')=0);
+reset role;
+select t.como('eng@t'); set role authenticated;
+select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p1') is null and public.volumes_overview(:'p1') is null and public.search_labels(:'p1','{}') is null and public.tower_sheet(:'t11') is null);
+select t.falha('outro projeto: não recebe material', format($$select public.register_receipt(pg_temp.rec2('%s'))$$,:'p1'), '');
+select t.falha('outro projeto: não libera torre', format($$select public.release_tower('%s','x')$$,:'t12'), 'não permite');
+reset role; set role anon;
+select t.falha('visitante não executa as funções novas', format($$select public.towers_overview('%s')$$,:'p1'), 'permission denied');
+reset role;
+select t.ok('visitante e público sem função liberada', not exists (select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private') and has_function_privilege('anon',p.oid,'execute')));
+\o

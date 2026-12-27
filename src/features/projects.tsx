@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { Tabs } from '../components/common';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Drawer, Field, FormError, Modal, PageTitle, State, useFeedback } from '../components/ui';
 import { run, useCompanies, useOptions, useProjects, useSave } from '../lib/api';
@@ -8,8 +9,14 @@ import { useCan, useCurrentProject, useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import type { Contact, Project } from '../lib/types';
 import { CompanyForm } from './companies';
+import { ConstructionLists, Matrices } from './engineering';
 
-export function Projects() {
+export function ProjectsModule() {
+  const { tab = '' } = useParams();
+  return <><PageTitle title="Projetos e Engenharia" /><Tabs base="/projetos" items={[['', 'Projetos'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />{tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : <Projects />}</>;
+}
+
+function Projects() {
   const { data, isLoading, error, refetch } = useProjects();
   const { data: options = [] } = useOptions();
   const { data: companies = [] } = useCompanies();
@@ -30,13 +37,13 @@ export function Projects() {
 
   return (
     <>
-      <PageTitle title="Projetos e Engenharia">{me?.is_admin && <Button variant="primary" onClick={() => setParams({ novo: '1' })}><Plus size={16} />Novo projeto</Button>}</PageTitle>
       <div className="panel">
         <div className="flex flex-wrap gap-3 p-3 border-b border-line">
           <input className="input max-w-sm" aria-label="Filtrar projetos" placeholder="Filtrar por código, nome, lote ou empresa" value={q} onChange={(e) => setQ(e.target.value)} />
           <select className="input max-w-52" aria-label="Filtrar por situação" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Todas as situações</option>{statuses.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
+          {me?.is_admin && <Button variant="primary" className="ml-auto" onClick={() => setParams({ novo: '1' })}><Plus size={16} />Novo projeto</Button>}
         </div>
         <State loading={isLoading} error={error} retry={refetch}
           empty={!rows.length && (data?.length ? 'Nenhum projeto corresponde ao filtro.' : me?.is_admin ? 'Nenhum projeto cadastrado. Use “Novo projeto” para começar.' : 'Você ainda não está vinculado a nenhum projeto.')}>

@@ -66,7 +66,7 @@ function Overlay({ title, onClose, children, footer, side, width }:
         <button type="button" aria-label="Fechar" onClick={onClose} className="p-1.5 rounded hover:bg-canvas"><X size={18} /></button>
       </header>
       <div className="p-5 overflow-y-auto grow">{children}</div>
-      {footer && <footer className="flex justify-end gap-2 px-5 py-3 border-t border-line shrink-0">{footer}</footer>}
+      {footer && <footer className="flex flex-wrap justify-end gap-2 px-5 py-3 border-t border-line shrink-0">{footer}</footer>}
     </dialog>
   );
 }

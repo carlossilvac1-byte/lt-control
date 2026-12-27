@@ -57,6 +57,7 @@ export function useSave<V, R = unknown>(fn: (v: V) => Promise<R>, keys: string[]
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,
-    onSettled: () => Promise.all([...keys, 'audit'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+    // Sem aguardar: a atualização pode retirar da tela o item salvo, e a confirmação precisa aparecer antes.
+    onSettled: () => { [...keys, 'audit'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); },
   });
 }

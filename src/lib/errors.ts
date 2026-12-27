@@ -5,6 +5,10 @@ const CONSTRAINTS: Record<string, string> = {
   companies_tax_id_check: 'O CNPJ deve ter 14 números.',
   lots_code_uq: 'Já existe um lote com este código neste projeto.',
   config_options_domain_code_key: 'Já existe um item com este nome nesta lista.',
+  locations_code_uq: 'Já existe um local com este código nesse endereço.',
+  volume_labels_code_uq: 'Esta etiqueta já foi recebida neste projeto.',
+  reservation_one_active: 'Este volume acabou de ser reservado para outra torre. Atualize e tente de novo.',
+  shipment_item_one_active: 'Este volume já está em outra ordem de expedição.',
   projects_dates: 'O término previsto não pode ser anterior ao início previsto.',
 };
 const AUTH: Record<string, string> = {
