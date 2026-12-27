@@ -26,7 +26,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q "postgresql-server-dev-$v"
           git clone -q https://github.com/eradman/pg-safeupdate "$RUNNER_TEMP/safeupdate"
           git -C "$RUNNER_TEMP/safeupdate" checkout -q 37dbc9c4acf5e2504adf2b218e9c6b41751022f3
-          make -C "$RUNNER_TEMP/safeupdate" && sudo make -C "$RUNNER_TEMP/safeupdate" install
+          make -C "$RUNNER_TEMP/safeupdate" with_llvm=no && sudo make -C "$RUNNER_TEMP/safeupdate" with_llvm=no install
       - run: npm run build
       - run: npm run test:db
       - run: npm run test:e2e
