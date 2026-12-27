@@ -4,18 +4,19 @@ import { WithProject } from '../components/common';
 import { Badge, PageTitle, State } from '../components/ui';
 import { useOptions } from '../lib/api';
 import { num, qty } from '../lib/format';
+import { useCross } from '../lib/logistics';
 import { useTowers, type Tower } from '../lib/ops';
 import type { Project } from '../lib/types';
 import { TowerSheet, geometry, logistic } from './tower';
 
 export const Assembly = () => <><PageTitle title="Montagem" /><WithProject>{(p) => <Page key={p.id} p={p} />}</WithProject></>;
 function Page({ p }: { p: Project }) {
-  const { data, isLoading, error, refetch } = useTowers(p.id); const { data: options = [] } = useOptions();
+  const { data, isLoading, error, refetch } = useTowers(p.id); const { data: options = [] } = useOptions(); const ready = useCross(p.id).data?.ready;
   const list = options.filter((o) => o.domain === 'assembly_status'); const none = list.find((o) => o.stage === 'not_started');
   const status = (t: Tower) => list.find((o) => o.id === t.assembly) ?? none;
   const [q, setQ] = useState(''); const [type, setType] = useState(''); const [st, setSt] = useState(''); const [open, setOpen] = useState<string | null>(null);
   const rows = (data ?? []).filter((t) => t.number.includes(q.trim()) && (!type || t.type === type) && (!st || status(t)?.id === st));
-  const cols: Col<Tower>[] = [{ key: 'n', label: 'Torre', value: (t) => t.number }, { key: 't', label: 'Tipo', value: (t) => t.type }, { key: 'g', label: 'Extensão e apoio', value: geometry }, { key: 'l', label: 'Material', value: (t) => logistic(t)[0], render: (t) => { const [l, c] = logistic(t); return <Badge color={c}>{l}</Badge>; } },
+  const cols: Col<Tower>[] = [{ key: 'n', label: 'Torre', value: (t) => t.number }, { key: 't', label: 'Tipo', value: (t) => t.type }, { key: 'g', label: 'Extensão e apoio', value: geometry }, { key: 'l', label: 'Material', value: (t) => logistic(t, ready)[0], render: (t) => { const [l, c] = logistic(t, ready); return <Badge color={c}>{l}</Badge>; } },
     { key: 's', label: 'Montagem', value: (t) => status(t)?.label, render: (t) => { const o = status(t); return o && <Badge color={o.color}>{o.label}</Badge>; } }, { key: 'r', label: 'Liberada', value: (t) => (t.released ? 'Sim' : 'Não') }, { key: 'p', label: 'Avanço físico', value: (t) => t.progress, render: (t) => <Progress value={t.progress} total={100} /> }];
   const cur = data?.find((t) => t.id === open);
   return <><p className="text-muted mb-3">Material e montagem são controles separados: expedir ou entregar volumes não altera o avanço físico.</p><div className="panel"><div className="flex flex-wrap gap-3 p-3 border-b border-line"><input className="input max-w-56" aria-label="Filtrar por torre" placeholder="Número da torre" value={q} onChange={(e) => setQ(e.target.value)} />

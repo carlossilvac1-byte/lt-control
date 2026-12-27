@@ -1,8 +1,10 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { EntryRow, Kind, MatrixRef } from '../importers/entries';
 import { run } from './api';
+import { num } from './format';
 import { supabase } from './supabase';
-import { rpc, type Shipment, type Volume } from './ops';
+import { rpc, useTowers, type Shipment, type Volume } from './ops';
 
 export type Entry = { id: string; kind: Kind | 'other'; received_on: string; invoice: string; romaneio: string; supplier: string | null; volume: string | null; description: string; type: string | null; group: string | null; info: Record<string, string>; code: string; quantity: number; unit: string; unit_weight: number | null; weight: number | null; shipped: number; balance: number; divergent: boolean };
 export type StockItem = { key: string; kind: Kind; description: string; type: string | null; category: string | null; code: string | null; unit: string; reel: string | null; free: number; unit_weight: number | null; since: string; sap: string | null };
@@ -16,25 +18,43 @@ const use = <T,>(fn: string, p: string) => useQuery({ queryKey: ['ops', fn, p], 
 export const useEntries = (p: string) => use<Entry[]>('entries_overview', p);
 export const useStockItems = (p: string) => use<{ items: StockItem[]; codes: Record<string, string> }>('stock_items', p);
 export const useStubs = (p: string) => use<Stubs>('stubs_overview', p);
-export type Potential = { volumes: [string, number][]; towers: [string, [number, number][]][]; types: { type: string; guyed: boolean; mast: boolean; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number }[] };
+export type Stage = 'base' | 'extension' | 'leg' | 'mast' | 'pin' | 'other';
+/** Medida do kit: etapa, medida em metros e quantidade por torre. */
+export type Kit = [Stage, number | null, number];
+export type Potential = { volumes: [string, number, Stage, number | null][]; towers: [string, [number, number][], Kit[]][]; /** Pinos recebidos e necessários por torre, nos tipos estaiados com posição cadastrada. */ pins: Record<string, [number, number]>; types: { type: string; guyed: boolean; mast: boolean; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number }[] };
 export const usePotential = (p?: string) => useQuery({ queryKey: ['ops', 'assembly_potential', p], enabled: Boolean(p), queryFn: () => rpc<Potential>('assembly_potential', { p_project: p }), staleTime: 15_000 });
-export const usePending = (p: string) => useQuery({ queryKey: ['ops', 'pending', p], queryFn: async () => (await run<{ data: EntryRow }[]>(supabase.from('pending_entries').select('data').eq('project_id', p).range(0, 4999))).map((x) => x.data) });
+export const loadPending = async (p: string) => (await run<{ data: EntryRow }[]>(supabase.from('pending_entries').select('data').eq('project_id', p).range(0, 4999))).map((x) => x.data);
+export const usePending = (p: string) => useQuery({ queryKey: ['ops', 'pending', p], queryFn: () => loadPending(p) });
+export const kitKey = (stage: string, measure: number | null) => `${stage}|${measure ?? ''}`;
+export const kitLabel = (stage: string, measure: number | null) => stage === 'base' ? 'TB' : stage === 'pin' ? 'PINO' : `${stage === 'extension' ? 'EXT' : stage === 'leg' ? 'P' : stage === 'mast' ? 'MASTRO' : 'OUTROS'}${measure == null ? '' : ` ${measure.toLocaleString('pt-BR', { minimumFractionDigits: 1 })}`}`;
+export type Lack = { key: string; label: string; volumes: { id: string; missing: number }[] };
+export type Fit = { kits: Kit[]; lack: Lack[] };
 /**
- * Quantas torres fecham com o saldo livre, sem usar o mesmo volume duas vezes. Testa a ordem da linha e a que começa pelas
- * torres que menos disputam volumes escassos, e fica com a melhor. "ready" sai na ordem em que a reserva deve ser feita.
+ * Cruza o necessário de cada torre com o recebido, na ordem da linha. A torre que fecha consome o saldo; a que não fecha
+ * não consome nada e fica com a lista do que falta. O que já saiu para uma torre pertence a ela.
  */
-export function mountable(d: Potential, typeOf: Map<string, string>) {
-  const byType = new Map<string, Potential['towers']>(); for (const t of d.towers) { const k = typeOf.get(t[0]) ?? ''; byType.set(k, [...(byType.get(k) ?? []), t]); }
-  const ready: string[] = [], done = new Set<string>(), gaps = new Map<string, { volume: string; missing: number; towers: number }[]>();
-  for (const [type, list] of byType) {
-    const open = list.filter(([, m]) => m.length); list.forEach(([id, m]) => !m.length && done.add(id));
-    const pack = (order: Potential['towers']) => { const free = d.volumes.map((v) => v[1]); const ok: string[] = []; for (const [id, m] of order) if (m.every(([i, q]) => free[i] >= q)) { m.forEach(([i, q]) => { free[i] -= q; }); ok.push(id); } return { ok, free }; };
-    const total = new Map<number, number>(); open.forEach(([, m]) => m.forEach(([i, q]) => total.set(i, (total.get(i) ?? 0) + q))); const cost = (m: [number, number][]) => m.reduce((a, [i, q]) => a + q * Math.max(0, (total.get(i) ?? 0) / Math.max(d.volumes[i][1], 0.5) - 1), 0);
-    const a = pack(open), b = pack([...open].sort((x, y) => cost(x[1]) - cost(y[1]))); const best = b.ok.length > a.ok.length ? b : a; ready.push(...best.ok); const set = new Set(best.ok); const need = new Map<number, [number, number]>();
-    open.filter(([id]) => !set.has(id)).forEach(([, m]) => m.forEach(([i, q]) => { const n = need.get(i) ?? [0, 0]; need.set(i, [n[0] + q, n[1] + 1]); }));
-    gaps.set(type, [...need].map(([i, [q, n]]) => ({ volume: d.volumes[i][0], missing: q - best.free[i], towers: n })).filter((x) => x.missing > 0).sort((x, y) => y.missing - x.missing));
+export function crossCheck(d: Potential, typeOf: Map<string, string>) {
+  const free = d.volumes.map((v) => v[1]), pins = new Map(Object.entries(d.pins).map(([k, v]) => [k, { free: v[0], per: v[1] }])), open = new Map<string, number>(), fits = new Map<string, Fit>(), short = new Map<string, Map<number, [number, number]>>(), order = ['base', 'pin', 'extension', 'mast', 'leg', 'other'];
+  for (const [id, miss, base] of [...d.towers.filter((t) => !t[1].length), ...d.towers.filter((t) => t[1].length)]) {
+    const type = typeOf.get(id) ?? '', pin = pins.get(type), lack = new Map<string, Lack & { rank: number }>(); const kits: Kit[] = pin === undefined ? base : [...base, ['pin', null, pin.per]];
+    if (pin && pin.free < pin.per) lack.set('pin|', { key: 'pin|', label: 'PINO', volumes: [], rank: 1000 });
+    for (const [i, q] of miss) if (free[i] < q) { const [vid, , stage, measure] = d.volumes[i], key = kitKey(stage, measure); const l = lack.get(key) ?? { key, label: kitLabel(stage, measure), volumes: [], rank: order.indexOf(stage) * 1000 + (measure ?? 0) }; l.volumes.push({ id: vid, missing: q - Math.max(0, free[i]) }); lack.set(key, l); }
+    if (!lack.size) { miss.forEach(([i, q]) => { free[i] -= q; }); if (pin) pin.free -= pin.per; }
+    else { open.set(type, (open.get(type) ?? 0) + 1); const s = short.get(type) ?? new Map<number, [number, number]>(); miss.forEach(([i, q]) => { const n = s.get(i) ?? [0, 0]; s.set(i, [n[0] + q, n[1] + 1]); }); short.set(type, s); }
+    fits.set(id, { kits, lack: [...lack.values()].sort((a, b) => a.rank - b.rank).map(({ rank: _, ...l }) => l) });
   }
-  return { ready, done, gaps };
+  const gaps = new Map([...short].map(([type, s]) => [type, [...s].map(([i, [q, n]]) => ({ volume: d.volumes[i][0], missing: q - free[i], towers: n })).filter((x) => x.missing > 0).sort((x, y) => y.missing - x.missing)]));
+  for (const [type, n] of open) { const pin = pins.get(type), missing = pin ? n * pin.per - pin.free : 0; if (missing > 0) gaps.set(type, [...(gaps.get(type) ?? []), { volume: 'PINO', missing, towers: n }].sort((x, y) => y.missing - x.missing)); }
+  return { fits, gaps, ready: new Set([...fits].filter(([, f]) => !f.lack.length).map(([id]) => id)) };
+}
+export type Cross = ReturnType<typeof crossCheck>;
+export const lackText = (f: Fit | undefined) => (f?.lack.length ? `Falta ${f.lack.map((l) => l.label).join(', ')}` : '');
+export const kitsText = (f: Fit | undefined, stage: Stage) => (f?.kits ?? []).filter((k) => k[0] === stage).map(([, m, q]) => `${q}x ${num(m)} m`).join(', ');
+/** Resultado do cruzamento, sempre atual: qualquer lançamento ou saída refaz a conta. */
+export function useCross(p?: string) {
+  const T = useTowers(p), P = usePotential(p);
+  const data = useMemo(() => (P.data && T.data ? crossCheck(P.data, new Map(T.data.map((t) => [t.id, t.type]))) : undefined), [P.data, T.data]);
+  return { data, types: P.data?.types ?? [], isLoading: T.isLoading || P.isLoading, error: T.error ?? P.error, refetch: () => { T.refetch(); P.refetch(); } };
 }
 export const matrixRefs = (v: Volume[]): MatrixRef[] => v.map((x) => ({ id: x.id, type: x.type, configuration: x.configuration, index: x.index, total: x.total, weight: x.weight }));
 

@@ -19,14 +19,13 @@ test('importa a lista, confere e grava a revisão', async ({ page }) => {
 
 test('importa matrizes em PDF, aprova e calcula a composição', async ({ page }) => {
   await page.goto('/#/projetos/matrizes'); await expect(page.getByText('Falta matriz para:')).toBeVisible();
-  for (const t of ['XA1', 'XE1']) {
+  for (const [t, done] of [['XA1', 'Matriz XA1 aprovada. 2 torres calculadas, 2 com pendência.'], ['XE1', 'Matriz XE1 aprovada. 3 torres calculadas, 1 com pendência.']]) {
     await page.locator('input[type=file]').setInputFiles(`${F}matriz-${t}.pdf`); const d = page.getByRole('dialog', { name: `Conferir matriz ${t}` }); await expect(d.getByText('A soma das peças confere')).toBeVisible();
-    await d.getByRole('button', { name: 'Enviar para aprovação' }).click(); await expect(d).toBeHidden(); await page.getByRole('row', { name: t }).getByRole('button', { name: 'Aprovar' }).click(); await expect(page.getByText(`Matriz ${t} aprovada.`)).toBeVisible();
+    if (t === 'XE1') { await expect(d.getByLabel('Altura do mastro sem extensão')).not.toHaveValue(''); await d.getByLabel('Altura do mastro sem extensão').fill('25,5'); } else await expect(d.getByLabel('Altura do mastro sem extensão')).toHaveCount(0);
+    await d.getByRole('button', { name: 'Confirmar matriz' }).click(); await expect(page.getByText(done)).toBeVisible(); await expect(d).toBeHidden();
   }
-  await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XA1' }).getByRole('button').click(); await page.getByRole('button', { name: /Aprovar \d+ regras/ }).click(); await expect(page.getByText('Regras aprovadas. 2 torres calculadas, 2 com pendência.')).toBeVisible();
-  await page.getByRole('button', { name: 'Fechar' }).click(); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); await page.getByLabel('Altura do mastro sem extensão').fill('25,5'); await page.getByRole('button', { name: 'Salvar parâmetros' }).click(); await expect(page.getByText('Parâmetros salvos.')).toBeVisible();
-  await expect(page.getByRole('row', { name: 'P/ MASTRO 2' })).toBeVisible(); await page.getByRole('button', { name: /Aprovar \d+ regras/ }).click(); await expect(page.getByText('3 torres calculadas, 1 com pendência.')).toBeVisible();
-  await page.goto('/#/composicao?filtro=pendencia'); await page.getByRole('button', { name: '2/2' }).click(); await expect(page.getByRole('dialog').getByText('Perna C de 75 m sem volume correspondente')).toBeVisible();
+  await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); await expect(page.getByRole('row', { name: 'P/ MASTRO 2' })).toContainText('Aprovada');
+  await page.goto('/#/composicao/status?filtro=pendencia'); await page.getByRole('button', { name: '2/2' }).click(); await expect(page.getByRole('dialog').getByText('Perna C de 75 m sem volume correspondente')).toBeVisible();
 });
 
 test('nova revisão mostra o que mudou e recalcula só o necessário', async ({ page }) => {
@@ -45,7 +44,7 @@ test('pátio, recebimento, reserva, expedição e entrega', async ({ page }) => 
   await d.getByRole('button', { name: 'Adicionar volume' }).click(); await line(4).getByLabel('Etiqueta (se houver)').fill('sem-dono-1'); await line(4).getByLabel('Etiqueta (se houver)').blur(); await line(4).getByLabel('Tipo').selectOption('');
   await shot(page, '20-recebimento'); await d.getByRole('button', { name: 'Confirmar recebimento' }).click(); await expect(page.getByRole('dialog', { name: 'Recebimento registrado' })).toContainText('9 volumes'); await page.getByRole('dialog').getByRole('button', { name: 'Fechar', exact: true }).last().click();
   await page.goto('/#/estoque?filtro=unidentified'); await page.getByRole('button', { name: 'SEM-DONO-1' }).click(); await page.getByRole('button', { name: 'Identificar' }).click(); await page.getByRole('dialog', { name: 'Identificar' }).getByLabel('Grupo de material').selectOption('Ferragens'); await page.getByLabel('Justificativa').fill('Etiqueta lida no pátio'); await page.getByRole('button', { name: 'Salvar identificação' }).click(); await expect(page.getByText('Volume identificado')).toBeVisible();
-  await page.goto('/#/composicao'); for (const t of ['1/1', '1/2']) await page.getByRole('row', { name: t }).getByRole('checkbox').check(); await page.getByRole('button', { name: 'Reservar só kits completos' }).click(); await expect(page.getByText('7 volumes reservados para 1 torre.')).toBeVisible(); await expect(page.getByRole('row', { name: '1/1' })).toContainText('Completa');
+  await page.goto('/#/composicao'); await expect(page.getByRole('button', { name: 'Torre 1/1, XA1, Dá montagem' })).toBeVisible(); await expect(page.getByRole('button', { name: 'Torre 1/2, XA1, Falta TB, P 3,0' })).toBeVisible(); await expect(page.getByRole('row', { name: /^XA1/ })).toContainText('33%');
   await page.goto('/#/expedicao'); await page.getByRole('button', { name: 'Nova solicitação' }).click(); const f = page.getByRole('dialog', { name: 'Solicitação de material' }); await f.getByLabel('Torre', { exact: true }).fill('1/1'); await f.getByRole('button', { name: 'Incluir volumes da torre' }).click(); await expect(f.getByRole('row')).toHaveCount(5); await expect(f.getByLabel('Quantidade, item 4')).toHaveValue('4'); await f.getByLabel('Local de entrega').fill(''); await f.getByRole('button', { name: 'Salvar solicitação' }).click(); const sheet = page.getByRole('dialog', { name: 'Solicitação 1 · OE-0001' }); await expect(sheet).toBeVisible();
   await sheet.getByRole('button', { name: 'Confirmar saída' }).click(); await page.getByRole('dialog', { name: 'Confirmar a saída?' }).getByRole('button', { name: 'Confirmar saída' }).click(); await expect(page.getByRole('alert')).toContainText('destino e placa');
   await sheet.getByRole('button', { name: 'Editar' }).click(); await page.getByLabel('Local de entrega').fill('Praça da torre 1/1'); await page.getByLabel('Placa').fill('abc1d23'); await page.getByRole('button', { name: 'Salvar solicitação' }).click(); await expect(page.getByRole('dialog', { name: 'Editar OE-0001' })).toBeHidden();
@@ -63,9 +62,9 @@ test('montagem é separada da logística e o painel reflete a operação', async
 });
 
 test('telas cheias para conferência visual', async ({ page }) => {
-  for (const [n, u] of [['30-dashboard', ''], ['31-lista', 'projetos/lista'], ['32-matrizes', 'projetos/matrizes'], ['33-composicao', 'composicao'], ['34-volumes', 'composicao/volumes'], ['35-regras', 'composicao/regras'], ['36-operacao', 'operacao'], ['37-estoque', 'estoque?filtro='], ['38-saldo', 'estoque/saldo'], ['39-locais', 'estoque/locais'], ['40-expedicao', 'expedicao'], ['41-montagem', 'montagem']]) {
+  for (const [n, u] of [['30-dashboard', ''], ['31-lista', 'projetos/lista'], ['32-matrizes', 'projetos/matrizes'], ['33-composicao', 'composicao'], ['33-status', 'composicao/status'], ['34-volumes', 'composicao/volumes'], ['35-regras', 'composicao/regras'], ['36-operacao', 'operacao'], ['37-estoque', 'estoque?filtro='], ['38-saldo', 'estoque/saldo'], ['39-locais', 'estoque/locais'], ['40-expedicao', 'expedicao'], ['41-montagem', 'montagem']]) {
     await page.goto('/#/' + u); await page.waitForTimeout(700); await shot(page, n);
   }
-  await page.goto('/#/composicao'); await page.getByRole('button', { name: '1/1' }).click(); await page.waitForTimeout(500); await shot(page, '42-ficha');
+  await page.goto('/#/composicao'); await page.getByRole('button', { name: 'Torre 1/2,' }).click(); await page.waitForTimeout(500); await shot(page, '42-ficha');
   await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); await page.waitForTimeout(500); await shot(page, '43-regras-tipo');
 });

@@ -17,6 +17,8 @@ export type Status = { key: string; label: string; color: Color };
 export const LOGISTIC: Status[] = [
   { key: 'none', label: 'Sem cálculo', color: 'red' }, { key: 'empty', label: 'Sem material', color: 'slate' }, { key: 'partial', label: 'Incompleta', color: 'amber' },
   { key: 'full', label: 'Completa', color: 'blue' }, { key: 'shipped', label: 'Expedida', color: 'violet' }, { key: 'delivered', label: 'Entregue', color: 'green' }];
+/** Situação atual no mapa: o cruzamento diz se o recebido fecha a torre, sem precisar reservar. */
+export const MATERIAL: Status[] = [{ key: 'none', label: 'Sem cálculo', color: 'slate' }, { key: 'lack', label: 'Falta material', color: 'red' }, { key: 'ready', label: 'Dá montagem', color: 'teal' }, { key: 'shipped', label: 'Expedida', color: 'violet' }, { key: 'delivered', label: 'Entregue', color: 'blue' }];
 export const logisticKey = (t: Pick<Tower, 'status' | 'needed' | 'received' | 'shipped' | 'delivered'>) => t.status !== 'calculated' ? 'none' : !t.needed || t.received <= 0 ? 'empty'
   : t.delivered >= t.needed ? 'delivered' : t.shipped >= t.needed ? 'shipped' : t.received >= t.needed ? 'full' : 'partial';
 export const assemblyList = (options: Option[]): Status[] => options.filter((o) => o.domain === 'assembly_status').map((o) => ({ key: o.id, label: o.label, color: o.color }));

@@ -10,10 +10,12 @@ export type MatrixRef = { id: string; type: string; configuration: string; index
 export type EntriesFile = { rows: EntryRow[]; held: { type: string; rows: number }[]; waiting: EntryRow[]; issues: RowIssue[]; stubs: StubItem[] };
 
 const compact = (v: string) => normalize(v).replace(/[^A-Z0-9]/g, '');
+/** "EXT 52M", "EXT 52,0M" e "PERNA 7.5M" são medidas escritas de formas diferentes; compara em decímetros. */
+const decimeters = (t: string) => t.replace(/(\d+)(?:[.,](\d+))?\s*M\b/g, (_, i, d) => `${Math.round(Number(`${i}.${d ?? 0}`) * 10)}M`);
 /** "TORRE BASICA - CRL P/ MASTRO" e "TORRE BASICA - CRL" são a mesma configuração: vale o texto antes do tipo. */
 export function configKey(text: string, type: string) {
   const t = normalize(text), at = t.search(new RegExp(`\\s*-?\\s*\\b${type.replace(/[^A-Z0-9]/gi, '')}\\b`));
-  return compact((at > 0 ? t.slice(0, at) : t).replace(/EXTENSAO/, 'EXT').replace(/(\d)[.,](\d)/g, '$1$2').replace(/\bMASTRO\b/, ''));
+  return compact(decimeters(at > 0 ? t.slice(0, at) : t).replace(/EXTENSAO/, 'EXT').replace(/(\d)[.,](\d)/g, '$1$2').replace(/\bMASTRO\b/, ''));
 }
 /** Aceita "(VOL.4/9)", "(VOL. 4/9)" e as grafias trocadas "(VOL10./24)" e "(5/VOL.24)". */
 export const volumeText = (text: string) => normalize(text).match(/^(.*?)\(?\s*VOL\s*\.?\s*(\d+)\s*\.?\s*\/\s*(\d+)/) ?? normalize(text).match(/^(.*?)\(\s*(\d+)\s*\/\s*VOL\s*\.?\s*(\d+)/);

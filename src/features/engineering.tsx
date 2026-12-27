@@ -5,10 +5,11 @@ import { Badge, Button, Drawer, Field, FormError, Modal, State, useFeedback } fr
 import type { ConstructionList, PackagingMatrix } from '../importers/types';
 import { useCompanies, useSave } from '../lib/api';
 import { message } from '../lib/errors';
-import { dateTime, num, qty } from '../lib/format';
-import { openFile, rpc, upload, useDetail, useEngineering, useTowers, type MatrixRev, type Revision } from '../lib/ops';
+import { dateTime, num, parseDecimal, qty } from '../lib/format';
+import { openFile, rpc, upload, useDetail, useEngineering, useTowers, type Revision, type TowerType } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
+import { MastField, PrepareButton, mastHint, usePrepare } from './prepare';
 
 const REV: Record<string, [string, 'green' | 'slate' | 'amber' | 'red']> = { effective: ['Vigente', 'green'], superseded: ['Substituída', 'slate'], review: ['Em conferência', 'amber'], cancelled: ['Cancelada', 'red'] };
 const FIELD: Record<string, string> = { tower_type_id: 'tipo', height_m: 'altura total', useful_height_m: 'altura útil', extension_m: 'extensão', leg_a_m: 'perna A', leg_b_m: 'perna B', leg_c_m: 'perna C', leg_d_m: 'perna D', mast_e_m: 'mastro E', mast_f_m: 'mastro F', ground_elevation_m: 'cota', utm_x: 'UTM X', utm_y: 'UTM Y', foundation: 'fundação', technical: 'dados técnicos' };
@@ -126,7 +127,6 @@ function MatrixList({ p }: { p: Project }) {
   }
   const rows = (data?.types ?? []).flatMap((t) => (t.matrices ?? []).filter((x) => old || ['effective', 'review'].includes(x.status)).map((x) => ({ ...x, type: t.code })));
   const missing = (data?.types ?? []).filter((t) => t.towers > 0 && !t.matrices?.some((x) => ['effective', 'review'].includes(x.status)));
-  const approve = (r: MatrixRev & { type: string }) => decide.mutate({ id: r.id, ok: true }, { onSuccess: (x) => notify(`Matriz ${r.type} aprovada. ${calcText(x)}`), onError: (e) => notify(message(e), true) });
   return (
     <>
       {can('engineering.import', p.id) && <div className="mb-4"><Drop accept=".pdf,.xlsx,.xlsm" busy={Boolean(busy)} onFile={read}><FileText className="mx-auto mb-2 text-brand-dark" /><strong role="status">{busy || 'Arraste a matriz de embalagem ou clique para escolher'}</strong><br /><span className="text-muted">PDF da fábrica ou Excel. Um arquivo por tipo de torre.</span></Drop>
@@ -135,12 +135,14 @@ function MatrixList({ p }: { p: Project }) {
       <div className="panel"><State loading={isLoading} error={error} retry={refetch} empty={data && !rows.length && 'Nenhuma matriz importada.'}>
         <div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Tipo', 'Versão', 'Situação', 'Volumes', 'Peças', 'Peso', 'Conferência', 'Arquivo', ''].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="td font-semibold">{r.type}</td><td className="td">{r.revision}</td><td className="td"><Badge color={REV[r.status][1]}>{REV[r.status][0]}</Badge></td>
           <td className="td">{num(r.summary.volumes)}</td><td className="td">{num(r.summary.pieces)}</td><td className="td whitespace-nowrap">{kg(r.summary.weight)}</td><td className="td">{r.issues.length ? qty(r.issues.length, 'aviso', 'avisos') : 'Sem divergências'}</td><td className="td"><button type="button" className="font-semibold text-brand-dark text-left" onClick={() => openFile(r.path).catch((e) => notify(message(e), true))}>{r.file}</button>{r.issued_at && <span className="block text-muted">Emitida em {r.issued_at.slice(0, 10)}</span>}</td>
-          <td className="td">{r.status === 'review' && can('engineering.approve', p.id) && <div className="flex gap-2 justify-end"><Button disabled={decide.isPending} onClick={async () => { if (await confirm('Descartar esta matriz?', 'Ela sai da conferência e não entra no cálculo.', 'Descartar')) decide.mutate({ id: r.id, ok: false }, { onSuccess: () => notify('Matriz descartada.') }); }}>Descartar</Button><Button variant="primary" disabled={decide.isPending} onClick={() => approve(r)}>Aprovar</Button></div>}</td></tr>)}</tbody></table></div></State>
+          <td className="td">{r.status === 'review' && can('engineering.approve', p.id) && <div className="flex gap-2 justify-end"><Button disabled={decide.isPending} onClick={async () => { if (await confirm('Descartar esta matriz?', 'Ela sai da conferência e não entra no cálculo.', 'Descartar')) decide.mutate({ id: r.id, ok: false }, { onSuccess: () => notify('Matriz descartada.') }); }}>Descartar</Button><PrepareButton p={p} type={r.type} mast={needsMast(data?.types, r.type)} /></div>}</td></tr>)}</tbody></table></div></State>
         <label className="flex gap-2 p-3 text-muted"><input type="checkbox" checked={old} onChange={(e) => setOld(e.target.checked)} />Mostrar versões substituídas e canceladas</label></div>
       {file && <MatrixReview p={p} source={file} onClose={() => setFile(null)} />}
     </>
   );
 }
+/** Só pede a altura do mastro de tipo estaiado que ainda não a tem. */
+const needsMast = (types: TowerType[] | undefined, code: string) => { const t = types?.find((x) => x.code === code); return t?.family === 'guyed' && t.mast_base == null; };
 function MatrixReview({ p, source, onClose }: { p: Project; source: { file: File; matrix: PackagingMatrix }; onClose: () => void }) {
   const x = source.matrix;
   const { data: companies = [] } = useCompanies();
@@ -149,12 +151,13 @@ function MatrixReview({ p, source, onClose }: { p: Project; source: { file: File
   const errors = x.issues.filter((i) => i.level === 'error').length;
   const groups = [...new Map(x.volumes.map((v) => [v.configuration, x.volumes.filter((w) => w.configuration === v.configuration)]))];
   const total = x.volumes.reduce((a, v) => a + (v.weight ?? 0), 0);
+  const can = useCan()('engineering.approve', p.id); const E = useEngineering(p.id), T = useTowers(p.id); const known = E.data?.types.find((t) => t.code === x.towerType); const ask = can && (known ? known.family === 'guyed' && known.mast_base == null : x.family === 'guyed'); const [typed, setMast] = useState<string | null>(null); const mast = typed ?? mastHint(T.data); const prepare = usePrepare(p);
   const save = useSave(async () => rpc<string>('import_matrix', { p_project: p.id, p_file: await upload(p.id, 'matrizes', source.file), p_meta: { type: x.towerType, family: x.family, issuedAt: x.issuedAt, totalWeight: x.totalWeight, issues: x.issues, manufacturer: maker }, p_volumes: x.volumes }), ['ops']);
   return (
-    <Modal title={`Conferir matriz ${x.towerType}`} width="820px" onClose={onClose} footer={<><Button onClick={onClose}>Cancelar importação</Button><Button variant="primary" busy={save.isPending} disabled={errors > 0 || !x.volumes.length} onClick={() => save.mutate(undefined, { onSuccess: () => { notify(`Matriz ${x.towerType} enviada para aprovação.`); onClose(); } })}>Enviar para aprovação</Button></>}>
+    <Modal title={`Conferir matriz ${x.towerType}`} width="820px" onClose={onClose} footer={<><Button onClick={onClose}>Cancelar importação</Button><Button variant="primary" busy={save.isPending || prepare.busy} disabled={errors > 0 || !x.volumes.length || E.isLoading || (ask && !parseDecimal(mast))} onClick={() => save.mutate(undefined, { onSuccess: () => { if (can) return prepare.run(x.towerType, ask ? mast : '', onClose, onClose); notify(`Matriz ${x.towerType} enviada para aprovação.`); onClose(); } })}>{can ? 'Confirmar matriz' : 'Enviar para aprovação'}</Button></>}>
       <FormError error={save.error} />
       {x.volumes.length > 0 && <><p className="text-base mb-3"><strong>{num(x.volumes.length)} volumes, {num(x.volumes.reduce((a, v) => a + (v.pieces ?? 0), 0))} peças, {kg(total)}</strong><br /><span className={errors ? 'text-red-700' : 'text-brand-dark'}>{errors ? `${errors} erros de conferência impedem a importação.` : 'A soma das peças confere com o peso e a quantidade de cada volume.'}</span></p>
-        <Field label="Fabricante" className="max-w-xs mb-4">{(id) => <select id={id} className="input" value={maker} onChange={(e) => setMaker(e.target.value)}><option value="">Não informado</option>{companies.filter((c) => c.kinds.includes('manufacturer') || c.kinds.includes('supplier')).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}</Field></>}
+        <Field label="Fabricante" className="max-w-xs mb-4">{(id) => <select id={id} className="input" value={maker} onChange={(e) => setMaker(e.target.value)}><option value="">Não informado</option>{companies.filter((c) => c.kinds.includes('manufacturer') || c.kinds.includes('supplier')).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}</Field>{ask && <div className="mb-4"><MastField value={mast} set={setMast} /></div>}</>}
       <Issues items={x.issues} />
       {groups.length > 0 && <div className="overflow-x-auto mt-4"><table className="w-full"><thead><tr>{['Configuração', 'Medida', 'Volumes', 'Peças', 'Peso'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{groups.map(([c, v]) => <tr key={c}><td className="td">{c}</td><td className="td">{v[0].measure ? `${num(v[0].measure)} m` : ''}</td><td className="td">{v.length}</td><td className="td">{num(v.reduce((a, w) => a + (w.pieces ?? 0), 0))}</td><td className="td">{kg(v.reduce((a, w) => a + (w.weight ?? 0), 0))}</td></tr>)}</tbody></table></div>}
     </Modal>

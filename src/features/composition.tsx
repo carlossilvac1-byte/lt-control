@@ -1,58 +1,35 @@
 import { useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
-import { DataTable, Progress, type Col } from '../components/DataTable';
+import { DataTable, type Col } from '../components/DataTable';
 import { Tabs, WithProject, kg, shortVolume, ton } from '../components/common';
 import { Badge, Button, Drawer, Field, FormError, PageTitle, State, useFeedback } from '../components/ui';
 import { useSave } from '../lib/api';
 import { message } from '../lib/errors';
 import { num, parseDecimal, plain, qty } from '../lib/format';
-import { mountable, usePotential } from '../lib/logistics';
-import { rpc, useDetail, useEngineering, useTowers, useVolumes, type Tower, type TowerType, type Volume } from '../lib/ops';
+import type { Cross } from '../lib/logistics';
+import { rpc, useDetail, useEngineering, useVolumes, type Tower, type TowerType, type Volume } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
 import { calcText } from './engineering';
-import { Mountable } from './mountable';
-import { TowerSheet, geometry, logistic } from './tower';
+import { AssemblyMap, TowerStatus } from './mountable';
 
 export function Composition() {
   const { tab = '' } = useParams();
-  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Torres'], ['montaveis', 'Torres montáveis'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo']]} />
-    <WithProject>{(p) => tab === 'montaveis' ? <Mountable key={p.id} p={p} /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <Towers key={p.id} p={p} />}</WithProject></>;
+  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Mapa de montagem'], ['status', 'Status por torre'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo']]} />
+    <WithProject>{(p) => tab === 'status' ? <TowerStatus key={p.id} p={p} /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <AssemblyMap key={p.id} p={p} />}</WithProject></>;
 }
 
-const FILTERS: Record<string, [string, (t: Tower) => boolean]> = { completas: ['Completas', (t) => t.needed > 0 && t.received >= t.needed], incompletas: ['Incompletas', (t) => t.status === 'calculated' && t.received < t.needed], pendencia: ['Com pendência de cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
-export function useTowerFilter(rows: Tower[] | undefined) {
+const FILTERS: Record<string, [string, (t: Tower, r?: Cross) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.ready.has(t.id))], faltam: ['Não dá montagem', (t, r) => !r?.ready.has(t.id)], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
+export function useTowerFilter(rows: Tower[] | undefined, r?: Cross) {
   const [params] = useSearchParams();
   const [q, setQ] = useState(''); const [type, setType] = useState(''); const [f, setF] = useState(params.get('filtro') ?? '');
   const types = useMemo(() => [...new Set((rows ?? []).map((t) => t.type))].sort(), [rows]);
-  const list = (rows ?? []).filter((t) => (!type || t.type === type) && (!f || !FILTERS[f] || FILTERS[f][1](t)) && plain(`${t.number} ${t.type}`).includes(plain(q.trim())));
+  const list = useMemo(() => (rows ?? []).filter((t) => (!type || t.type === type) && (!f || !FILTERS[f] || FILTERS[f][1](t, r)) && plain(`${t.number} ${t.type}`).includes(plain(q.trim()))), [rows, r, type, f, q]);
   const bar = <><input className="input max-w-56" aria-label="Filtrar por torre" placeholder="Número da torre" value={q} onChange={(e) => setQ(e.target.value)} />
     <select className="input max-w-44" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{types.map((t) => <option key={t}>{t}</option>)}</select>
-    <select className="input max-w-60" aria-label="Situação do material" value={f} onChange={(e) => setF(e.target.value)}><option value="">Todas as situações</option>{Object.entries(FILTERS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></>;
+    <select className="input max-w-60" aria-label="Situação" value={f} onChange={(e) => setF(e.target.value)}><option value="">Todas as situações</option>{Object.entries(FILTERS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></>;
   return { list, bar };
-}
-function Towers({ p }: { p: Project }) {
-  const { data, isLoading, error, refetch } = useTowers(p.id); const { data: potential } = usePotential(p.id); const can1 = useMemo(() => new Set(potential && data ? mountable(potential, new Map(data.map((t) => [t.id, t.type]))).ready : []), [potential, data]);
-  const { list, bar } = useTowerFilter(data);
-  const [open, setOpen] = useState<string | null>(null);
-  const [sel, setSel] = useState(new Set<string>());
-  const can = useCan(); const { notify } = useFeedback();
-  const allocate = useSave((full: boolean) => rpc<{ volumes: number; towers: number }>('allocate_towers', { p_project: p.id, p_towers: list.filter((t) => sel.has(t.id)).map((t) => t.id), p_full: full }), ['ops']);
-  const state = (t: Tower): ReturnType<typeof logistic> => (can1.has(t.id) ? ['Montável', 'green'] : logistic(t)); const cols: Col<Tower>[] = [
-    { key: 'number', label: 'Torre', value: (t) => t.number }, { key: 'type', label: 'Tipo', value: (t) => t.type }, { key: 'height', label: 'Altura útil', value: (t) => t.height, num: true, render: (t) => t.height && `${num(t.height)} m` },
-    { key: 'geo', label: 'Extensão e apoio', value: geometry }, { key: 'state', label: 'Material', value: (t) => state(t)[0], render: (t) => { const [l, c] = state(t); return <Badge color={c}>{l}</Badge>; } },
-    { key: 'received', label: 'Volumes', value: (t) => t.received, num: true, render: (t) => (t.status === 'calculated' ? `${t.received} de ${t.needed}` : '') }, { key: 'pct', label: 'Composição', value: (t) => (t.needed ? Math.floor((t.received / t.needed) * 100) : null), render: (t) => (t.needed ? <Progress value={t.received} total={t.needed} /> : <span className="text-muted">{t.reasons?.[0]}</span>), className: 'max-w-72' },
-    { key: 'weight', label: 'Peso previsto', value: (t) => t.weight, num: true, render: (t) => kg(t.weight) }];
-  const tower = data?.find((t) => t.id === open);
-  const run = (full: boolean) => allocate.mutate(full, { onSuccess: (r) => { notify(r.volumes ? `${qty(r.volumes, 'volume reservado', 'volumes reservados')} para ${qty(r.towers, 'torre', 'torres')}.` : full ? 'Nenhuma das torres fecha o kit com o estoque livre.' : 'Não há volume livre para estas torres.'); setSel(new Set()); }, onError: (e) => notify(message(e), true) });
-  return (
-    <div className="panel"><div className="flex flex-wrap gap-3 p-3 border-b border-line items-center">{bar}
-      {sel.size > 0 && can('stock.reserve', p.id) && <div className="ml-auto flex gap-2"><Button busy={allocate.isPending} onClick={() => run(false)}>Reservar o que houver</Button><Button variant="primary" busy={allocate.isPending} onClick={() => run(true)}>Reservar só kits completos ({num(sel.size)})</Button></div>}</div>
-      <State loading={isLoading} error={error} retry={refetch} empty={data && !data.length && 'Importe a lista de construção em Projetos e Engenharia para ver as torres.'}>
-        <DataTable rows={list} cols={cols} onRow={(t) => setOpen(t.id)} selected={can('stock.reserve', p.id) ? sel : undefined} onSelect={can('stock.reserve', p.id) ? setSel : undefined} exportName={`${p.code} composicao por torre`} footer={`${qty(list.length, 'torre', 'torres')} · ${ton(list.reduce((a, t) => a + (t.weight ?? 0), 0))} previstas · ${ton(list.reduce((a, t) => a + t.wr, 0))} recebidas`} /></State>
-      {tower && <TowerSheet tower={tower} p={p} onClose={() => setOpen(null)} />}</div>
-  );
 }
 
 export function volumeCols(): Col<Volume>[] {

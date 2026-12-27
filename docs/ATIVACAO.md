@@ -51,3 +51,12 @@ Execute `supabase/migrations/20261228100000_lancamentos_romaneio.sql` uma vez no
 ## Atualização: torres montáveis
 
 Execute `supabase/migrations/20261228110000_torres_montaveis.sql` uma vez no *SQL Editor*. A visão fica em *Composição de Torres > Torres montáveis*.
+
+## Atualização: mapa de montagem automático
+
+Execute `supabase/migrations/20261229100000_mapa_montagem.sql` uma vez no *SQL Editor*.
+
+- **Composição de Torres > Mapa de montagem:** todas as torres na ordem da linha, com Necessário, Aptas e Falta por tipo. A conta é refeita sozinha a cada lançamento ou saída.
+- **Regra:** percorre as torres na ordem da linha. A torre que fecha consome o saldo; a que não fecha não consome e mostra o que falta (TB, PINO, EXT, P). O pino entra na conta das estaiadas quando a posição está cadastrada em stubs.
+- **Status por torre:** tabela com o necessário por medida, a resposta "Montagem?" e exportação.
+- **Matriz nova:** *Confirmar matriz* aprova matriz e regras em um passo, para quem tem a permissão. Nas estaiadas, confirme a altura do mastro sem extensão. As linhas da planilha que esperavam essa matriz entram no estoque sozinhas.

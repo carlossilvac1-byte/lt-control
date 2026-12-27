@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
 import { Button } from './ui';
 
-export type Col<T> = { key: string; label: string; value: (r: T) => string | number | null | undefined; render?: (r: T) => ReactNode; num?: boolean; className?: string };
+export type Col<T> = { key: string; label: string; value: (r: T) => string | number | null | undefined; render?: (r: T) => ReactNode; num?: boolean; className?: string; /** Coluna estreita, com título em até duas linhas. */ slim?: boolean };
 const PAGE = 100;
 
 /** Tabela padrão: ordenação, seleção, páginas e exportação do que está filtrado (CSV que abre direto no Excel). */
@@ -27,12 +27,12 @@ export function DataTable<T extends { id: string }>({ rows, cols, onRow, selecte
     <>
       <div className="overflow-x-auto"><table className="w-full">
         <thead><tr>{onSelect && <th className="th w-8"><input type="checkbox" aria-label="Selecionar todos os filtrados" checked={all} onChange={() => onSelect(all ? new Set() : new Set(rows.map((r) => r.id)))} /></th>}
-          {cols.map((c) => <th key={c.key} className="th" aria-sort={sort?.key === c.key ? (sort.desc ? 'descending' : 'ascending') : undefined}><button type="button" className={`font-semibold inline-flex items-center gap-1 ${c.num ? 'w-full justify-end' : ''}`}
+          {cols.map((c) => <th key={c.key} className={`th ${c.slim ? 'px-1.5! whitespace-normal! leading-tight align-bottom' : ''}`} aria-sort={sort?.key === c.key ? (sort.desc ? 'descending' : 'ascending') : undefined}><button type="button" className={`font-semibold inline-flex items-center gap-1 ${c.num ? 'w-full justify-end' : ''}`}
             onClick={() => setSort(sort?.key === c.key ? (sort.desc ? null : { key: c.key, desc: true }) : { key: c.key, desc: false })}>{c.label}{sort?.key === c.key && (sort.desc ? <ArrowDown size={13} /> : <ArrowUp size={13} />)}</button></th>)}</tr></thead>
         <tbody>{sorted.slice(at * PAGE, (at + 1) * PAGE).map((r) => (
           <tr key={r.id} className={`${onRow ? 'cursor-pointer hover:bg-canvas' : ''} ${selected?.has(r.id) ? 'bg-teal-50/60' : ''}`} onClick={() => onRow?.(r)}>
             {onSelect && <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="Selecionar linha" checked={selected?.has(r.id) ?? false} onChange={() => { const s = new Set(selected); if (!s.delete(r.id)) s.add(r.id); onSelect(s); }} /></td>}
-            {cols.map((c, i) => <td key={c.key} className={`td ${c.num ? 'text-right whitespace-nowrap' : ''} ${c.className ?? ''}`}>{i === 0 && onRow ? <button type="button" className="font-semibold text-brand-dark text-left whitespace-nowrap">{c.render?.(r) ?? c.value(r)}</button> : c.render ? c.render(r) : typeof c.value(r) === 'number' ? (c.value(r) as number).toLocaleString('pt-BR') : c.value(r)}</td>)}
+            {cols.map((c, i) => <td key={c.key} className={`td ${c.slim ? 'px-1.5! py-1.5!' : ''} ${c.num ? 'text-right whitespace-nowrap' : ''} ${c.className ?? ''}`}>{i === 0 && onRow ? <button type="button" className="font-semibold text-brand-dark text-left whitespace-nowrap">{c.render?.(r) ?? c.value(r)}</button> : c.render ? c.render(r) : typeof c.value(r) === 'number' ? (c.value(r) as number).toLocaleString('pt-BR') : c.value(r)}</td>)}
           </tr>))}
           {!rows.length && <tr><td colSpan={cols.length + 1} className="p-10 text-center text-muted">{empty}</td></tr>}</tbody>
       </table></div>

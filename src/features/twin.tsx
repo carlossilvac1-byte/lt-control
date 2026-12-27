@@ -6,9 +6,10 @@ import { Progress } from '../components/DataTable';
 import { Badge, Button, PageTitle, State } from '../components/ui';
 import { useOptions } from '../lib/api';
 import { crsLabel, date, num, qty } from '../lib/format';
+import { useCross } from '../lib/logistics';
 import { useDetail, useLocations, useTowers, type Location, type Tower, type TowerSheet as Sheet } from '../lib/ops';
 import { useCan } from '../lib/session';
-import { HEX, LOGISTIC, addDays, assemblyList, daysBetween, logisticKey, snapshot, usePoints, useReport, useTimeline, type Mode, type Status, type YardVolume } from '../lib/twin';
+import { HEX, LOGISTIC, MATERIAL, addDays, assemblyList, daysBetween, logisticKey, snapshot, usePoints, useReport, useTimeline, type Mode, type Status, type YardVolume } from '../lib/twin';
 import type { Option, Project } from '../lib/types';
 import type * as Scenes from '../three/scenes';
 import type { Part } from '../three/tower';
@@ -43,7 +44,8 @@ function Legend({ items, count, off, toggle }: { items: Status[]; count: Map<str
 }
 const useOff = () => { const [off, set] = useState(new Set<string>()); return { off, reset: () => set(new Set()), toggle: (k: string) => set((o) => { const s = new Set(o); if (!s.delete(k)) s.add(k); return s; }) }; };
 const ModeSelect = ({ mode, set }: { mode: Mode; set: (m: Mode) => void }) => <select className="input w-52 shrink-0" aria-label="Colorir por" value={mode} onChange={(e) => set(e.target.value as Mode)}><option value="assembly">Situação da montagem</option><option value="logistic">Situação do material</option></select>;
-const statusOf = (t: Tower, mode: Mode, options: Option[]) => { const list = mode === 'logistic' ? LOGISTIC : assemblyList(options); const key = mode === 'logistic' ? logisticKey(t) : t.assembly ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started')?.id; return list.find((s) => s.key === key) ?? { key: '', label: 'Carregando', color: 'slate' as const }; };
+const statusOf = (t: Tower, mode: Mode, options: Option[], ready?: Set<string>) => { const list = mode === 'logistic' ? (ready ? MATERIAL : LOGISTIC) : assemblyList(options); const k = logisticKey(t); const key = mode === 'logistic' ? (ready && !['none', 'shipped', 'delivered'].includes(k) ? (ready.has(t.id) ? 'ready' : 'lack') : k) : t.assembly ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started')?.id; return list.find((s) => s.key === key) ?? { key: '', label: 'Carregando', color: 'slate' as const }; };
+const NONE = new Set<string>();
 const tally = (keys: string[]) => keys.reduce((a, k) => a.set(k, (a.get(k) ?? 0) + 1), new Map<string, number>());
 
 function Datum({ p }: { p: Project }) {
@@ -53,16 +55,16 @@ function Datum({ p }: { p: Project }) {
 }
 function MapView({ p }: { p: Project }) {
   const T = useTowers(p.id), G = usePoints(p.id); const { data: options = [] } = useOptions();
-  const [mode, setMode] = useState<Mode>('assembly'); const [base, setBase] = useState<'map' | 'satellite'>('map'); const [type, setType] = useState(''); const [q, setQ] = useState(''); const [open, setOpen] = useState<string | null>(null); const { off, toggle, reset } = useOff();
+  const ready = useCross(p.id).data?.ready ?? NONE; const [mode, setMode] = useState<Mode>('assembly'); const [base, setBase] = useState<'map' | 'satellite'>('map'); const [type, setType] = useState(''); const [q, setQ] = useState(''); const [open, setOpen] = useState<string | null>(null); const { off, toggle, reset } = useOff();
   const towers = (T.data ?? []).filter((t) => !type || t.type === type); const geo = useMemo(() => new Map(G.data?.map((g) => [g.id, g])), [G.data]);
-  const list = towers.flatMap((t) => { const g = geo.get(t.id), s = statusOf(t, mode, options); return g ? [{ ...g, number: t.number, lot: t.lot, type: t.type, status: s.label, color: HEX[s.color], key: s.key, hidden: off.has(s.key), front: s.color !== 'slate' }] : []; });
+  const list = towers.flatMap((t) => { const g = geo.get(t.id), s = statusOf(t, mode, options, ready); return g ? [{ ...g, number: t.number, lot: t.lot, type: t.type, status: s.label, color: HEX[s.color], key: s.key, hidden: off.has(s.key), front: s.color !== 'slate' }] : []; });
   const found = towers.find((t) => t.number === q.trim()); const lost = list.filter((t) => t.x == null || t.y == null).length; const cur = T.data?.find((t) => t.id === open);
   return <><Datum p={p} /><div className="panel"><div className="flex flex-wrap gap-3 p-3 items-center border-b border-line"><ModeSelect mode={mode} set={(x) => { setMode(x); reset(); }} />
       <select className="input w-40" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{[...new Set((T.data ?? []).map((t) => t.type))].sort().map((t) => <option key={t}>{t}</option>)}</select>
       <input className="input w-40" aria-label="Localizar torre" placeholder="Localizar torre" value={q} onChange={(e) => setQ(e.target.value)} />{q && !found && <span className="text-muted">Torre não encontrada</span>}
       {p.crs_epsg && <><select className="input w-36" aria-label="Fundo do mapa" value={base} onChange={(e) => setBase(e.target.value as 'map')}><option value="map">Mapa</option><option value="satellite">Satélite</option></select><span className="text-muted ml-auto">{crsLabel(p.crs_epsg)}</span></>}</div>
     <State loading={T.isLoading || G.isLoading} error={T.error ?? G.error} retry={() => { T.refetch(); G.refetch(); }} empty={T.data && !T.data.length && 'Importe a lista de construção para ver a linha.'}><Suspense fallback={<State loading />}><LineMap towers={list} crs={p.crs_epsg} base={base} onPick={setOpen} focus={found?.id} /></Suspense></State>
-    <div className="p-2 border-t border-line flex flex-wrap items-center"><Legend items={mode === 'logistic' ? LOGISTIC : assemblyList(options)} count={tally(list.map((t) => t.key))} off={off} toggle={toggle} />{lost > 0 && <span className="ml-auto px-2 text-amber-800">{qty(lost, 'torre sem coordenada', 'torres sem coordenada')}</span>}</div></div>
+    <div className="p-2 border-t border-line flex flex-wrap items-center"><Legend items={mode === 'logistic' ? MATERIAL : assemblyList(options)} count={tally(list.map((t) => t.key))} off={off} toggle={toggle} />{lost > 0 && <span className="ml-auto px-2 text-amber-800">{qty(lost, 'torre sem coordenada', 'torres sem coordenada')}</span>}</div></div>
     {cur && <TowerSheet tower={cur} p={p} onClose={() => setOpen(null)} />}</>;
 }
 
@@ -113,9 +115,9 @@ function Towers3D({ p }: { p: Project }) {
   const t = T.data?.find((x) => x.number === (n.trim() || T.data![0].number));
   return <State loading={T.isLoading || G.isLoading} error={T.error ?? G.error} retry={T.refetch} empty={T.data && !T.data.length && 'Importe a lista de construção para ver as torres.'}><div className="panel"><div className="flex flex-wrap gap-3 p-3 items-center border-b border-line"><input list="towers-3d" className="input w-48" aria-label="Torre" placeholder={`Torre (ex.: ${T.data?.[0]?.number})`} value={n} onChange={(e) => setN(e.target.value)} /><datalist id="towers-3d">{T.data?.map((x) => <option key={x.id} value={x.number}>{x.type}</option>)}</datalist>
       {T.data && t && <div className="flex gap-1">{([-1, 1] as const).map((d) => { const next = T.data![T.data!.indexOf(t) + d]; return <Button key={d} aria-label={d < 0 ? 'Torre anterior' : 'Próxima torre'} className="px-2!" disabled={!next} onClick={() => setN(next.number)}>{d < 0 ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}</Button>; })}</div>}{!t && <span className="text-muted">Torre não encontrada</span>}{t && <Button className="ml-auto" onClick={() => setSheet(true)}>Abrir ficha completa</Button>}</div>
-    {t && <OneTower t={t} total={G.data?.find((g) => g.id === t.id)?.total} />}</div>{sheet && t && <TowerSheet tower={t} p={p} onClose={() => setSheet(false)} />}</State>;
+    {t && <OneTower p={p.id} t={t} total={G.data?.find((g) => g.id === t.id)?.total} />}</div>{sheet && t && <TowerSheet tower={t} p={p} onClose={() => setSheet(false)} />}</State>;
 }
-function OneTower({ t, total }: { t: Tower; total?: number | null }) {
+function OneTower({ p, t, total }: { p: string; t: Tower; total?: number | null }) {
   const { data } = useDetail<Sheet>('tower_sheet', { p_tower: t.id }); const { data: options = [] } = useOptions(); const s = useScene((lib, el) => lib.towerScene(el)); const [drawn, setDrawn] = useState(true);
   const groups = [...(data?.volumes ?? []).reduce((a, v) => { const g = a.get(v.group) ?? { needed: 0, received: 0, free: 0 }; g.needed += v.needed; g.received += v.received; g.free += Math.min(v.free, v.needed - v.received); return a.set(v.group, g); }, new Map<string, { needed: number; received: number; free: number }>())];
   const state = (g?: { needed: number; received: number }) => PART[!g || !g.received ? 2 : g.received >= g.needed ? 0 : 1];
@@ -123,7 +125,7 @@ function OneTower({ t, total }: { t: Tower; total?: number | null }) {
   const key = groups.map(([k, g]) => `${k}${g.received}/${g.needed}`).join() + t.received;
   useEffect(() => { if (s.scene) setDrawn(s.scene.show(t, total, color)); }, [s.scene, t.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { s.scene?.recolor(color); }, [s.scene, t.id, key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [label, tone] = logistic(t); const as = options.find((o) => o.id === t.assembly) ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started');
+  const [label, tone] = logistic(t, useCross(p).data?.ready); const as = options.find((o) => o.id === t.assembly) ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started');
   return <div className="grid lg:grid-cols-[1fr_340px]"><Canvas s={s} label={`Torre ${t.number} em 3D, representação simplificada`}>{drawn ? <Simplified /> : <p className="absolute inset-0 grid place-content-center text-muted">A lista não traz medidas suficientes para desenhar esta torre.</p>}</Canvas>
     <aside className="border-l border-line p-4"><div className="flex flex-wrap gap-2 items-center"><strong className="text-base">Torre {t.number} · {t.type}</strong><Badge color={tone}>{label}</Badge>{as && <Badge color={as.color}>{as.label}</Badge>}</div>
       <dl className="mt-3 space-y-1">{([['Altura útil', m(t.height)], ['Altura total', m(total)], ['Apoio', geometry(t)], ['Peso previsto', kg(t.weight)]] as const).map(([k, v]) => v && <div key={k} className="grid grid-cols-[110px_1fr]"><dt className="text-muted">{k}</dt><dd>{v}</dd></div>)}</dl>

@@ -49,13 +49,13 @@ test('pátio 3D usa o local e as medidas do cadastro', async ({ page }) => {
   await page.goto('/#/ambiente-3d/patio'); await expect(page.getByRole('img', { name: 'Pátio em 3D com 5 locais e 2 volumes' })).toBeVisible(); await page.getByLabel('Localizar volume').fill('sem-dono-1'); await expect(page.locator('aside').getByText('SEM-DONO-1')).toBeVisible(); await page.waitForTimeout(1500); await shot(page, '56-patio');
 });
 
-test('os dez relatórios abrem e saem em Excel e PDF', async ({ page }) => {
-  test.setTimeout(120000); await page.goto('/#/relatorios'); const list = page.getByRole('navigation', { name: 'Relatórios' }).getByRole('button'); await expect(list).toHaveCount(10);
-  for (let i = 0; i < 10; i++) {
-    const title = await list.nth(i).innerText(); await list.nth(i).click(); if (!i) await page.getByLabel('Torre', { exact: true }).fill('1/1');
+test('os onze relatórios abrem e saem em Excel e PDF', async ({ page }) => {
+  test.setTimeout(120000); await page.goto('/#/relatorios'); const list = page.getByRole('navigation', { name: 'Relatórios' }).getByRole('button'); await expect(list).toHaveCount(11);
+  for (let i = 0; i < 11; i++) {
+    const title = await list.nth(i).innerText(); await list.nth(i).click(); if (i === 1) await page.getByLabel('Torre', { exact: true }).fill('1/1');
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Excel' }), title).toBeEnabled(); await expect(page.locator('section [aria-busy=true]')).toHaveCount(0); await page.waitForTimeout(250); await expect(page.getByRole('button', { name: 'Excel' }), title).toBeEnabled();
     const [x] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Excel' }).click()]); await x.saveAs(`capturas/rel-${i}.xlsx`);
     const book = openWorkbook(new Uint8Array(readFileSync(`capturas/rel-${i}.xlsx`))); const cells = JSON.stringify(book.read(book.sheets[0]), (_k, v) => (v instanceof Map ? [...v] : v)); expect(cells).toContain(title); expect(cells).toContain('EXEMPLO-01');
-    const [y] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'PDF' }).click()]); await y.saveAs(`capturas/rel-${i}.pdf`); expect(readFileSync(`capturas/rel-${i}.pdf`).subarray(0, 5).toString()).toBe('%PDF-'); if (i === 1) await shot(page, '57-relatorio');
+    const [y] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'PDF' }).click()]); await y.saveAs(`capturas/rel-${i}.pdf`); expect(readFileSync(`capturas/rel-${i}.pdf`).subarray(0, 5).toString()).toBe('%PDF-'); if (!i) await shot(page, '57-relatorio');
   }
 });
