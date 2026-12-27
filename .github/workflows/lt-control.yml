@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      - name: Nenhuma chave secreta no repositório
+        run: '! git grep -nE "sb_secret_[A-Za-z0-9]{10}|eyJhbGciOi[A-Za-z0-9_-]{20}"'
       - name: PostgreSQL e PostgREST
         run: |
           sudo systemctl start postgresql
@@ -24,8 +26,8 @@ jobs:
         env: { CHROME_PATH: /usr/bin/google-chrome, POSTGREST_BIN: "${{ runner.temp }}/postgrest" }
   publicar:
     needs: testes
-    # Só publica com o Supabase configurado em Settings > Secrets and variables > Actions > Variables.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.VITE_SUPABASE_URL != ''
+    # Endereço e chave pública do Supabase ficam em .env.production.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions: { contents: read, pages: write, id-token: write }
     concurrency: { group: pages, cancel-in-progress: true }
@@ -36,7 +38,6 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run build
-        env: { VITE_SUPABASE_URL: "${{ vars.VITE_SUPABASE_URL }}", VITE_SUPABASE_ANON_KEY: "${{ vars.VITE_SUPABASE_ANON_KEY }}" }
       - uses: actions/upload-pages-artifact@v3
         with: { path: dist }
       - id: deploy

@@ -2,9 +2,7 @@
 
 1. **Supabase:** crie um projeto novo, só para o LT Control, na região São Paulo.
 2. **Banco:** em *SQL Editor*, cole o conteúdo de `supabase/scripts/instalar-banco.sql` e execute uma vez. O arquivo roda inteiro ou não altera nada.
-3. **GitHub:** envie este repositório. Em *Settings > Secrets and variables > Actions > Variables*, crie:
-   - `VITE_SUPABASE_URL`: endereço do projeto;
-   - `VITE_SUPABASE_ANON_KEY`: chave pública (anon ou publishable). **Nunca** use a `service_role`.
+3. **GitHub:** informe em `.env.production` o endereço do projeto e a chave **pública** (publishable). **Nunca** use a chave secreta.
 4. **Publicação:** em *Settings > Pages*, escolha *GitHub Actions* como origem e rode o workflow *Testar e publicar*.
 5. **Autenticação:** no Supabase, em *Authentication > URL Configuration*, informe o endereço publicado em *Site URL* e em *Redirect URLs*. Mantenha a confirmação de e-mail ligada e o mínimo de 8 caracteres na senha.
 6. **E-mails:** o envio padrão do Supabase serve só para teste. Configure um SMTP próprio em *Authentication* antes de liberar a equipe.
