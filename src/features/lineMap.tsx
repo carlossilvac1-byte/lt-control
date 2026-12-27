@@ -25,8 +25,8 @@ export default function LineMap({ towers, crs, base, onPick, focus }: { towers: 
     const refresh = () => { numbers.clearLayers(); const near = placed.filter((t) => m.getBounds().contains(ll(t))); if (near.length > 40) return; near.forEach((t) => L.marker(ll(t), { interactive: false, icon: L.divIcon({ className: 'tower-number', html: '', iconSize: [0, 0] }) }).bindTooltip(document.createTextNode(t.number) as unknown as HTMLElement, { permanent: true, direction: 'top', offset: [0, -5], className: 'tower-tip' }).addTo(numbers)); };
     /* De longe, ponto pequeno e sem borda: a cor da situação precisa aparecer. */
     const size = () => { const near = m.getZoom() >= (crs ? 11 : -7); marks.current.forEach((k) => { k.setRadius(near ? 6 : 3); k.setStyle({ weight: near ? 1.5 : 0 }); }); };
-    m.on('zoomend', size); numbers.addTo(m); if (placed.length) m.fitBounds(L.latLngBounds(placed.map(ll)), { padding: [24, 24] }); else m.setView([0, 0], 0);
-    m.on('moveend', refresh); refresh(); size();
+    numbers.addTo(m); if (placed.length) m.fitBounds(L.latLngBounds(placed.map(ll)), { padding: [24, 24] }); else m.setView([0, 0], 0);
+    m.on('moveend', refresh); m.on('zoomend', size); refresh(); size();
     const ro = new ResizeObserver(() => m.invalidateSize()); ro.observe(el.current!);
     return () => { ro.disconnect(); m.remove(); map.current = null; };
   }, [key, crs]); // eslint-disable-line react-hooks/exhaustive-deps

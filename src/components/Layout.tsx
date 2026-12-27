@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Boxes, Cuboid, FileBarChart, FolderCog, HardHat, LayoutDashboard, LogOut, Menu, PackageCheck, Search, Settings, TowerControl, Truck, type LucideIcon,
 } from 'lucide-react';
 import { plain } from '../lib/format';
 import { useCurrentProject, useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
+import { Boundary } from './Boundary';
 import { Modal } from './ui';
 
 export type Module = { path: string; label: string; icon: LucideIcon; admin?: boolean };
@@ -59,6 +60,7 @@ function QuickSearch({ onClose }: { onClose: () => void }) {
 }
 
 export function Layout() {
+  const { pathname } = useLocation();
   const { data: me } = useMe();
   const { project, projects, select } = useCurrentProject();
   const [menu, setMenu] = useState(false);
@@ -98,7 +100,7 @@ export function Layout() {
           <Search size={15} /><span className="max-sm:sr-only">Pesquisar</span><kbd className="max-md:hidden font-sans text-muted">Ctrl K</kbd>
         </button>
       </header>
-      <main className="p-4 lg:p-6 max-w-[1600px]"><Outlet /></main>
+      <main className="p-4 lg:p-6 max-w-[1600px]"><Boundary key={pathname}><Outlet /></Boundary></main>
       {search && <QuickSearch onClose={() => setSearch(false)} />}
     </div>
   );
