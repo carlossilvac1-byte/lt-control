@@ -47,3 +47,7 @@ Execute `supabase/migrations/20261228100000_lancamentos_romaneio.sql` uma vez no
 
 - **Entrada:** *Operação Logística > Lançamentos*, com uma tabela por categoria. *Importar planilha* reconhece as abas pelo cabeçalho e não duplica linhas já importadas. Aprove antes as matrizes de embalagem.
 - **Saída:** *Expedição e Transporte > Nova solicitação*. *Gerar romaneio* emite o PDF; título, logotipo e assinaturas ficam em *Modelo do romaneio*.
+
+## Atualização: torres montáveis
+
+Execute `supabase/migrations/20261228110000_torres_montaveis.sql` uma vez no *SQL Editor*. A visão fica em *Composição de Torres > Torres montáveis*.

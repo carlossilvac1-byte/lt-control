@@ -12,7 +12,18 @@ test('importa a planilha com prévia, separa o que não pode entrar e não dupli
   await expect(d.getByRole('row', { name: /Cabos/ })).toContainText('2'); await expect(d.getByText('Carretel T1/0002 repetido')).toBeVisible(); await expect(d.getByText('ZZ9 (1 linha)')).toBeVisible(); await expect(d.getByText('volume não encontrado na matriz XA1')).toBeVisible(); await expect(d.getByText('peso unitário 46 kg, e a matriz diz 45 kg')).toBeVisible(); await expect(d.getByText('3 posições de stubs e pinos')).toBeVisible(); await shot(page, '60-importar');
   await d.getByRole('checkbox').check(); await d.getByRole('button', { name: 'Importar 15 lançamentos' }).click(); await expect(page.getByText('18 lançamentos importados.')).toBeVisible();
   await expect(page.getByRole('row', { name: /TORRE BASICA - XE1/ })).toContainText('4001'.slice(0, 1)); await shot(page, '61-ferragem'); await page.getByRole('tab', { name: /Fixadores/ }).click(); await expect(page.getByRole('row', { name: /3001 .*PARAF SEXT M16 X 50/ })).toContainText('30.629'); await shot(page, '62-fixadores'); await page.getByRole('tab', { name: /Cabos/ }).click(); await expect(page.getByRole('row', { name: /T1\/0002/ })).toContainText('2.450');
-  await page.getByRole('button', { name: 'Importar planilha' }).click(); await d.locator('input[type=file]').setInputFiles('tests/fixtures/lancamentos.xlsx'); await expect(d.getByRole('button', { name: 'Gravar posições de stubs' })).toBeVisible(); await expect(d.getByRole('checkbox')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Importar planilha' }).click(); await d.locator('input[type=file]').setInputFiles('tests/fixtures/lancamentos.xlsx'); await expect(d.getByRole('button', { name: 'Guardar 1 linha em espera' })).toBeVisible(); await expect(d.getByRole('checkbox')).toHaveCount(0);
+});
+
+test('linha em espera entra com um clique quando a matriz é aprovada', async ({ page }) => {
+  await page.goto('/#/operacao'); await expect(page.getByText('Aguardando matriz: ZZ9 (1 linha).')).toBeVisible();
+  await sql("update public.pending_entries set type='XA1', data = data || '{\"type\":\"XA1\",\"description\":\"EXT 6,0M - XA1 (VOL.1/1)\"}' where type='ZZ9'"); await page.reload(); await page.getByRole('button', { name: 'Lançar 1 linha' }).click(); await expect(page.getByText('1 lançamento incluído no estoque.')).toBeVisible(); await expect(page.getByRole('row', { name: /4002 46080 .*EXT 6,0M - XA1/ })).toContainText('4'); await expect(page.getByText('Aguardando matriz')).toHaveCount(0);
+});
+
+test('torres montáveis distribuem o saldo sem repetir volume e reservam kits completos', async ({ page }) => {
+  await page.goto('/#/composicao/montaveis'); const row = page.getByRole('row', { name: /^XA1/ }); await expect(row).toContainText('3'); await shot(page, '67-montaveis');
+  await expect(page.getByRole('row', { name: /^XE1/ })).toContainText('volumes em falta'); await row.getByRole('button', { name: 'Detalhar' }).click(); const d = page.getByRole('dialog', { name: 'Torres montáveis XA1' }); await expect(d.getByText('3 torres montáveis')).toBeVisible(); await expect(d.getByRole('button', { name: '1/2' })).toBeVisible(); await page.waitForTimeout(400); await shot(page, '68-montaveis-tipo'); await d.getByRole('button', { name: 'Fechar' }).click();
+  await page.goto('/#/composicao'); await expect(page.getByRole('row', { name: /2\/2/ })).toContainText('Montável'); await page.goto('/#/'); await expect(page.locator('dl').first()).toContainText('1 reservada, 2 com saldo livre');
 });
 
 test('novo lançamento em grade, com colagem do Excel e cancelamento', async ({ page }) => {

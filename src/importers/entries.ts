@@ -7,7 +7,7 @@ export type EntryRow = EntryLine & { kind: Kind; date: string; invoice: string; 
 export type RowIssue = { level: 'error' | 'warning'; where: string; text: string };
 export type StubItem = { type: string; position: string; main: boolean; per_stub: number; stubs_per_tower: number; site: string; received: number };
 export type MatrixRef = { id: string; type: string; configuration: string; index: number; total: number; weight: number };
-export type EntriesFile = { rows: EntryRow[]; held: { type: string; rows: number }[]; issues: RowIssue[]; stubs: StubItem[] };
+export type EntriesFile = { rows: EntryRow[]; held: { type: string; rows: number }[]; waiting: EntryRow[]; issues: RowIssue[]; stubs: StubItem[] };
 
 const compact = (v: string) => normalize(v).replace(/[^A-Z0-9]/g, '');
 /** "TORRE BASICA - CRL P/ MASTRO" e "TORRE BASICA - CRL" são a mesma configuração: vale o texto antes do tipo. */
@@ -15,8 +15,10 @@ export function configKey(text: string, type: string) {
   const t = normalize(text), at = t.search(new RegExp(`\\s*-?\\s*\\b${type.replace(/[^A-Z0-9]/gi, '')}\\b`));
   return compact((at > 0 ? t.slice(0, at) : t).replace(/EXTENSAO/, 'EXT').replace(/(\d)[.,](\d)/g, '$1$2').replace(/\bMASTRO\b/, ''));
 }
+/** Aceita "(VOL.4/9)", "(VOL. 4/9)" e as grafias trocadas "(VOL10./24)" e "(5/VOL.24)". */
+export const volumeText = (text: string) => normalize(text).match(/^(.*?)\(?\s*VOL\s*\.?\s*(\d+)\s*\.?\s*\/\s*(\d+)/) ?? normalize(text).match(/^(.*?)\(\s*(\d+)\s*\/\s*VOL\s*\.?\s*(\d+)/);
 export function matchVolume(text: string, type: string, volumes: MatrixRef[]): MatrixRef | null {
-  const m = normalize(text).match(/^(.*?)\(?\s*VOL\s*\.?\s*(\d+)\s*\/\s*(\d+)/); if (!m) return null;
+  const m = volumeText(text); if (!m) return null;
   const key = configKey(m[1], type);
   return volumes.find((v) => v.type === type && v.index === Number(m[2]) && v.total === Number(m[3]) && configKey(v.configuration, v.type) === key) ?? null;
 }
@@ -44,7 +46,8 @@ function header(s: Sheet) {
 }
 
 export function readEntries(data: Uint8Array, volumes: MatrixRef[]): EntriesFile {
-  const book = openWorkbook(data); const out: EntriesFile = { rows: [], held: [], issues: [], stubs: [] }; const held = new Map<string, number>(); const count = new Map<string, number>(); const reels = new Map<string, string>(); const types = new Set(volumes.map((v) => v.type));
+  const book = openWorkbook(data); const out: EntriesFile = { rows: [], held: [], waiting: [], issues: [], stubs: [] }; const held = new Map<string, number>(); const count = new Map<string, number>(); const reels = new Map<string, string>(); const types = new Set(volumes.map((v) => v.type));
+  const key = (e: EntryRow, kind: Kind) => { const base = [kind, e.date, e.invoice, e.romaneio, normalize(e.description), e.type ?? '', e.reel ?? '', e.quantity, e.weight ?? ''].join('|'); const n = (count.get(base) ?? 0) + 1; count.set(base, n); e.line_key = `${base}|${n}`; };
   for (const name of book.sheets) {
     const s = book.read(name); const h = header(s);
     if (!h) { if (!out.stubs.length) out.stubs = readStubs(s, out.issues); continue; }
@@ -62,15 +65,15 @@ export function readEntries(data: Uint8Array, volumes: MatrixRef[]): EntriesFile
       if (kind === 'steel') {
         e.type = type; const stub = normalize(desc).match(/^STUB\b.*?POSICAO\s+([A-Z0-9]+)/) ?? normalize(desc).match(/^(PINO\s+\w+)/);
         if (stub) { kind = e.kind = 'stub'; e.position = stub[1]; e.type = type || (normalize(desc).match(/\b(?:STUB|PINO \w+)\s*-\s*([A-Z]+\d?)\b/)?.[1] ?? ''); e.unit = 'UN'; }
-        else if (/VOL\s*\.?\s*\d+\s*\/\s*\d+/.test(normalize(desc))) {
-          if (!types.has(type)) { held.set(type || 'sem tipo', (held.get(type || 'sem tipo') ?? 0) + 1); continue; }
+        else if (volumeText(desc)) {
+          if (!types.has(type)) { held.set(type || 'sem tipo', (held.get(type || 'sem tipo') ?? 0) + 1); key(e, kind); out.waiting.push(e); continue; }
           const v = matchVolume(desc, type, volumes); if (!v) { out.issues.push({ level: 'error', where, text: `${desc}: volume não encontrado na matriz ${type}. Não será importado.` }); continue; }
           if (qty! % 1 || qty! > 2000) { out.issues.push({ level: 'error', where, text: `${desc}: a quantidade de volumes deve ser um número inteiro, até 2.000 por linha.` }); continue; }
           const w = unit ?? (total ? total / qty! : null); if (w && Math.abs(w - v.weight) > Math.max(0.5, v.weight * 0.02)) out.issues.push({ level: 'warning', where, text: `${desc}: peso unitário ${w.toLocaleString('pt-BR')} kg, e a matriz diz ${v.weight.toLocaleString('pt-BR')} kg.` });
           e.volume_id = v.id;
         } else e.unit = 'PC';
       }
-      const base = [kind, e.date, e.invoice, e.romaneio, normalize(desc), e.type ?? '', e.reel ?? '', qty, e.weight ?? ''].join('|'); const n = (count.get(base) ?? 0) + 1; count.set(base, n); e.line_key = `${base}|${n}`; out.rows.push(e);
+      key(e, kind); out.rows.push(e);
     }
   }
   out.held = [...held].map(([type, rows]) => ({ type, rows })); return out;
