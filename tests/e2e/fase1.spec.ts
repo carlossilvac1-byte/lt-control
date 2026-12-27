@@ -72,7 +72,7 @@ test('administrador cadastra projeto com lotes, empresas e responsável', async 
 test('edição simultânea não sobrescreve a de outra pessoa', async ({ page }) => {
   await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Projetos e Engenharia' }).click();
   await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await page.getByRole('button', { name: 'Editar' }).click();
-  await sql("update public.projects set notes='alterado por outra pessoa'");
+  await sql("update public.projects set notes='alterado por outra pessoa' where true");
   await page.getByLabel('Nome do projeto').fill('Nome conflitante'); await page.getByRole('button', { name: 'Salvar projeto' }).click();
   await expect(page.getByRole('alert')).toContainText('alterado por outra pessoa');
   await page.getByRole('button', { name: 'Cancelar' }).click(); await page.getByRole('button', { name: 'Descartar' }).click();

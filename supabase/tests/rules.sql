@@ -46,9 +46,9 @@ select t.ok('usuário continua ativo após a falha', (select status='active' fro
 select t.falha('situação padrão não é excluída', $$delete from public.config_options where code='active'$$, 'desative');
 select t.falha('situação com significado inválido', $$insert into public.config_options(domain,code,label,stage) values ('project_status','x','X','leg')$$, 'stage_valid');
 select t.ok('auditoria registra autor', (select bool_and(user_email='admin@t') from public.audit_logs where table_name='projects'));
-select t.falha('auditoria não é apagada pelo usuário', $$delete from public.audit_logs$$, 'permission denied');
+select t.falha('auditoria não é apagada pelo usuário', $$delete from public.audit_logs where true$$, 'permission denied');
 reset role;
-select t.falha('auditoria imutável até para o dono do banco', $$delete from public.audit_logs$$, 'histórico');
+select t.falha('auditoria imutável até para o dono do banco', $$delete from public.audit_logs where true$$, 'histórico');
 
 select t.como('eng@t'); set role authenticated;
 select t.ok('engenharia vê só o projeto dela', (select array_agg(code) from public.projects)=array['P1']);
@@ -56,7 +56,7 @@ select t.ok('lotes de outro projeto invisíveis', (select count(*) from public.l
 select t.ok('não vê outros usuários', (select count(*) from public.users_profiles)=1);
 select t.ok('não vê auditoria', (select count(*) from public.audit_logs)=0);
 select t.ok('permissão do perfil', private.can((select id from public.projects),'engineering.import') and not private.can((select id from public.projects),'receipt.create'));
-select t.falha('não se promove a administrador', $$update public.users_profiles set is_admin=true$$, 'permission denied');
+select t.falha('não se promove a administrador', $$update public.users_profiles set is_admin=true where true$$, 'permission denied');
 select t.falha('não usa a função de administrador', $$select public.admin_set_user(auth.uid(),'active',true,'{}')$$, 'Somente o administrador');
 select t.falha('não cria projeto', $$select public.save_project('{"code":"Z","name":"z","lots":[{"code":"A"}]}')$$, 'Somente o administrador');
 select t.falha('não altera projeto sem permissão', format($$select public.save_project('{"id":"%s","code":"P1","name":"z","lots":[{"code":"A"}]}',1)$$,(select id from public.projects)), 'não permite');
@@ -96,8 +96,8 @@ insert into public.inventory_reservations(project_id,volume_label_id,tower_id) v
 select t.falha('volume não entra em duas torres', format($$insert into public.inventory_reservations(project_id,volume_label_id,tower_id) values ('%s','%s','%s')$$,:'p1',:'v1',:'t2'), 'reservation_one_active');
 select t.falha('reserva respeita o destino da etiqueta', format($$insert into public.inventory_reservations(project_id,volume_label_id,tower_id) values ('%s','%s','%s')$$,:'p1',:'v2',:'t1'), 'outra torre');
 insert into public.inventory_movements(project_id,volume_label_id,kind,quantity,request_id,occurred_at,created_by) values (:'p1',:'v1','receipt',1,'11111111-1111-1111-1111-111111111111',now(),:'adm');
-select t.falha('movimentação não é excluída', $$delete from public.inventory_movements$$, 'histórico');
-select t.falha('movimentação não é alterada', $$update public.inventory_movements set quantity=2$$, 'histórico');
+select t.falha('movimentação não é excluída', $$delete from public.inventory_movements where true$$, 'histórico');
+select t.falha('movimentação não é alterada', $$update public.inventory_movements set quantity=2 where true$$, 'histórico');
 select t.falha('reenvio não duplica movimentação', format($$insert into public.inventory_movements(project_id,volume_label_id,kind,quantity,request_id,occurred_at,created_by) values ('%s','%s','receipt',1,'11111111-1111-1111-1111-111111111111',now(),'%s')$$,:'p1',:'v1',:'adm'), 'request_id');
 select t.falha('ajuste exige justificativa', format($$insert into public.inventory_movements(project_id,volume_label_id,kind,quantity,request_id,occurred_at,created_by) values ('%s','%s','adjustment',1,gen_random_uuid(),now(),'%s')$$,:'p1',:'v1',:'adm'), 'check constraint');
 select t.falha('lote com torres não é excluído', format($$select public.save_project('{"id":"%s","code":"P1","name":"y","status_id":"%s","lots":[{"code":"NOVO"}]}', %s)$$,:'p1',(select status_id from public.projects where id=:'p1'),(select version from public.projects where id=:'p1')), 'dados vinculados');
