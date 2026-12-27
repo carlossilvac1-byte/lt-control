@@ -1,0 +1,43 @@
+name: Testar e publicar
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  testes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: PostgreSQL e PostgREST
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "create role runner superuser login"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz | tar xJ -C "$RUNNER_TEMP"
+      - run: npm run build
+      - run: npm run test:db
+      - run: npm run test:e2e
+        env: { CHROME_PATH: /usr/bin/google-chrome, POSTGREST_BIN: "${{ runner.temp }}/postgrest" }
+  publicar:
+    needs: testes
+    # Só publica com o Supabase configurado em Settings > Secrets and variables > Actions > Variables.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.VITE_SUPABASE_URL != ''
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, pages: write, id-token: write }
+    concurrency: { group: pages, cancel-in-progress: true }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+        env: { VITE_SUPABASE_URL: "${{ vars.VITE_SUPABASE_URL }}", VITE_SUPABASE_ANON_KEY: "${{ vars.VITE_SUPABASE_ANON_KEY }}" }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist }
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@theme {
+  --font-sans: "Segoe UI", Calibri, "Helvetica Neue", Arial, sans-serif;
+  --color-navy: #1a1f2e;
+  --color-petrol: #12373d;
+  --color-brand: #26a69a;
+  --color-brand-dark: #12756b;
+  --color-ink: #1e2733;
+  --color-muted: #586474;
+  --color-line: #dde3e9;
+  --color-canvas: #f4f6f8;
+}
+@layer base {
+  html { font-size: 14px; }
+  body { @apply bg-canvas text-ink font-sans antialiased; }
+  button:not(:disabled), select { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 1px; }
+  @media (pointer: coarse) { .input { font-size: 16px; } } /* evita o zoom automático do iPhone */
+  table { font-variant-numeric: tabular-nums; }
+}
+@layer components {
+  .input { @apply w-full h-9 rounded border border-[#c3ccd6] bg-white px-2.5 text-ink disabled:bg-canvas disabled:text-muted; }
+  textarea.input { @apply h-auto py-2; }
+  .th { @apply px-3 py-2 text-left font-semibold text-muted whitespace-nowrap border-b border-line bg-[#f9fafb]; }
+  .td { @apply px-3 py-2 border-b border-line align-middle; }
+  .panel { @apply bg-white border border-line rounded; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .slide-in { animation: slide .16s ease-out; }
+  @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+}
