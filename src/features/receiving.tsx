@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Plus, Trash2 } from 'lucide-react';
 import { DataTable, type Col } from '../components/DataTable';
-import { Files, WithProject, kg, shortVolume } from '../components/common';
+import { useParams } from 'react-router-dom';
+import { Files, Tabs, WithProject, kg, shortVolume } from '../components/common';
 import { Badge, Button, Drawer, Field, FormError, Modal, PageTitle, State, useFeedback } from '../components/ui';
 import { useCompanies, useOptions, useSave } from '../lib/api';
 import { date, num, plain, qty } from '../lib/format';
@@ -9,9 +10,14 @@ import { rpc, upload, useLocations, useReceipts, useTowers, useVolumes, type Rec
 import { useCan, useMe } from '../lib/session';
 import type { Project } from '../lib/types';
 import { CompanyForm } from './companies';
+import { Entries } from './entries';
+import { StubControl } from './stubs';
 import { Labels, locationOptions } from './stock';
 
-export const Receiving = () => <WithProject>{(p) => <Page key={p.id} p={p} />}</WithProject>;
+export function Receiving() {
+  const { tab = '' } = useParams();
+  return <><PageTitle title="Operação Logística" /><Tabs base="/operacao" items={[['', 'Lançamentos'], ['notas', 'Notas recebidas'], ['stubs', 'Controle de stubs']]} /><WithProject>{(p) => tab === 'notas' ? <Page key={p.id} p={p} /> : tab === 'stubs' ? <StubControl key={p.id} p={p} /> : <Entries key={p.id} p={p} />}</WithProject></>;
+}
 function Page({ p }: { p: Project }) {
   const { data, isLoading, error, refetch } = useReceipts(p.id);
   const can = useCan();
@@ -21,8 +27,8 @@ function Page({ p }: { p: Project }) {
   const rows = (data ?? []).filter((r) => plain(`${r.invoice} ${r.order} ${r.supplier ?? ''} ${r.carrier ?? ''} ${r.plate}`).includes(plain(q.trim())));
   const cols: Col<Receipt>[] = [{ key: 'on', label: 'Data', value: (r) => r.received_on, render: (r) => date(r.received_on) }, { key: 'nf', label: 'NF', value: (r) => r.invoice }, { key: 'sup', label: 'Fornecedor', value: (r) => r.supplier }, { key: 'car', label: 'Transportadora', value: (r) => r.carrier }, { key: 'plate', label: 'Placa', value: (r) => r.plate },
     { key: 'v', label: 'Volumes', value: (r) => r.volumes, num: true }, { key: 'w', label: 'Peso', value: (r) => r.weight, num: true, render: (r) => kg(r.weight) }, { key: 's', label: 'Situação', value: (r) => (r.divergent ? 'Com divergência' : 'Confirmado'), render: (r) => (r.divergent ? <Badge color="red">{r.divergent} com divergência</Badge> : <Badge color="green">Confirmado</Badge>) }, { key: 'by', label: 'Recebido por', value: (r) => r.by }];
-  return <><PageTitle title="Operação Logística">{can('receipt.create', p.id) && <Button variant="primary" onClick={() => setForm(true)}><Plus size={16} />Registrar recebimento</Button>}</PageTitle>
-    <div className="panel"><div className="p-3 border-b border-line"><input className="input max-w-sm" aria-label="Filtrar recebimentos" placeholder="NF, pedido, fornecedor ou placa" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+  return <>
+    <div className="panel"><div className="p-3 border-b border-line flex justify-between gap-3"><input className="input max-w-sm" aria-label="Filtrar recebimentos" placeholder="NF, pedido, fornecedor ou placa" value={q} onChange={(e) => setQ(e.target.value)} />{can('receipt.create', p.id) && <Button onClick={() => setForm(true)}><Plus size={16} />Receber por etiqueta</Button>}</div>
       <State loading={isLoading} error={error} retry={refetch} empty={data && !data.length && 'Nenhum recebimento registrado.'}><DataTable rows={rows} cols={cols} onRow={setOpen} exportName={`${p.code} recebimentos`} footer={`${qty(rows.length, 'recebimento', 'recebimentos')} · ${qty(rows.reduce((a, r) => a + r.volumes, 0), 'volume', 'volumes')}`} /></State></div>
     {form && <ReceiptForm p={p} onClose={() => setForm(false)} />}
     {open && <Drawer title={open.invoice ? `Recebimento da NF ${open.invoice}` : `Recebimento de ${date(open.received_on)}`} width="860px" onClose={() => setOpen(null)}><p className="text-muted">{[date(open.received_on), open.supplier, open.carrier, open.plate, open.order && `Pedido ${open.order}`].filter(Boolean).join(' · ')}</p>{open.notes && <p className="mt-2 whitespace-pre-line">{open.notes}</p>}<Files files={open.files} /><div className="mt-4 -mx-5 border-t border-line"><Labels p={p} fixed={{ receipt: open.id }} /></div></Drawer>}</>;

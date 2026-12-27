@@ -36,7 +36,7 @@ function App() {
           <Route index element={<Dashboard />} />
           <Route path="projetos/:tab?" element={<ProjectsModule />} />
           <Route path="composicao/:tab?" element={<Composition />} />
-          <Route path="operacao" element={<Receiving />} />
+          <Route path="operacao/:tab?" element={<Receiving />} />
           <Route path="estoque/:tab?" element={<Stock />} />
           <Route path="expedicao" element={<Shipping />} />
           <Route path="montagem" element={<Assembly />} />

@@ -24,6 +24,11 @@ test('sem datum a linha aparece só em UTM; com datum confirmado, sobre o mapa',
   await page.getByLabel('Localizar torre').fill('2/1'); await page.waitForTimeout(700); const box = (await page.getByLabel('Mapa da linha de transmissão').boundingBox())!; await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await expect(page.getByRole('dialog', { name: 'Torre 2/1' })).toBeVisible();
 });
 
+test('telas de situação não caem quando as listas chegam por último', async ({ page }) => {
+  await page.route(/config_options/, async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
+  for (const u of ['ambiente-3d', 'ambiente-3d/evolucao', 'ambiente-3d/torres', 'montagem', 'composicao', '', 'expedicao', 'operacao', 'relatorios', 'estoque']) { await page.goto('/#/' + u); await page.reload(); await page.waitForTimeout(1100); await expect(page.getByText('Esta tela encontrou um erro.')).toHaveCount(0); }
+});
+
 test('evolução 4D percorre só os registros reais', async ({ page }) => {
   await page.goto('/#/ambiente-3d/evolucao'); await expect(page.getByLabel('Linha do tempo')).toBeVisible(); await expect(page.getByRole('button', { name: /Em montagem/ })).toContainText('1'); await expect(page.getByText(/Torre 1\/1: em montagem, 40%/)).toBeVisible();
   await page.getByLabel('Colorir por').selectOption('logistic'); await expect(page.getByRole('button', { name: /Entregue/ })).toContainText('1'); await shot(page, '52-evolucao');

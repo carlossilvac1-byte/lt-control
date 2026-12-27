@@ -40,3 +40,10 @@ Execute `supabase/migrations/20261227220000_fase5_6_consultas.sql` uma vez no *S
 
 - **Mapa:** confirme o sistema de referência em *Projetos e Engenharia > editar projeto*. Sem isso, a linha aparece só em planta UTM.
 - **Pátio 3D:** informe posição e dimensões em *Estoque e Pátio > Locais do pátio*.
+
+## Atualização: lançamentos por categoria e romaneio
+
+Execute `supabase/migrations/20261228100000_lancamentos_romaneio.sql` uma vez no *SQL Editor*.
+
+- **Entrada:** *Operação Logística > Lançamentos*, com uma tabela por categoria. *Importar planilha* reconhece as abas pelo cabeçalho e não duplica linhas já importadas. Aprove antes as matrizes de embalagem.
+- **Saída:** *Expedição e Transporte > Nova solicitação*. *Gerar romaneio* emite o PDF; título, logotipo e assinaturas ficam em *Modelo do romaneio*.

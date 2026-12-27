@@ -43,7 +43,7 @@ function Legend({ items, count, off, toggle }: { items: Status[]; count: Map<str
 }
 const useOff = () => { const [off, set] = useState(new Set<string>()); return { off, reset: () => set(new Set()), toggle: (k: string) => set((o) => { const s = new Set(o); if (!s.delete(k)) s.add(k); return s; }) }; };
 const ModeSelect = ({ mode, set }: { mode: Mode; set: (m: Mode) => void }) => <select className="input w-52 shrink-0" aria-label="Colorir por" value={mode} onChange={(e) => set(e.target.value as Mode)}><option value="assembly">Situação da montagem</option><option value="logistic">Situação do material</option></select>;
-const statusOf = (t: Tower, mode: Mode, options: Option[]) => { const list = mode === 'logistic' ? LOGISTIC : assemblyList(options); const key = mode === 'logistic' ? logisticKey(t) : t.assembly ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started')?.id; return list.find((s) => s.key === key) ?? list[0]; };
+const statusOf = (t: Tower, mode: Mode, options: Option[]) => { const list = mode === 'logistic' ? LOGISTIC : assemblyList(options); const key = mode === 'logistic' ? logisticKey(t) : t.assembly ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started')?.id; return list.find((s) => s.key === key) ?? { key: '', label: 'Carregando', color: 'slate' as const }; };
 const tally = (keys: string[]) => keys.reduce((a, k) => a.set(k, (a.get(k) ?? 0) + 1), new Map<string, number>());
 
 function Datum({ p }: { p: Project }) {
