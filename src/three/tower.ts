@@ -31,8 +31,10 @@ export function towerBars(t: Pick<Tower, 'family' | 'height' | 'ext' | 'legs' | 
     for (let k = 0; k < 12; k++) bar(sag(k / 12), sag((k + 1) / 12), 0.06, 'Cabo');
     const y = sag(0.5).y; return { bars, arm: { y, half: 7 }, top: Math.max(tops[0].y, tops[1].y) };
   }
-  const H = t.height; const legs = t.legs?.map((l) => l ?? 0); if (!H || !legs) return null;
-  const legTop = Math.max(...legs), extTop = legTop + (t.ext ?? 0); if (extTop >= H) return null;
+  const useful = t.height; const legs = t.legs?.map((l) => l ?? 0); if (!useful || !legs) return null;
+  const legTop = Math.max(...legs), extTop = legTop + (t.ext ?? 0); if (extTop > (total ?? useful + 30)) return null;
+  /* Em alguns tipos a altura útil termina no topo da extensão: a mísula fica nesse nível e a torre básica é o que vem acima. */
+  const H = Math.max(useful, extTop);
   const waist = (shape?.waist_m ?? 2.2) / 2, slope = shape?.base_m ? Math.max(0, shape.base_m / 2 - waist) / H : 0.085; const half = (y: number) => waist + (H - y) * slope;
   const c = (y: number, i: number) => V(CORNERS[i][0] * half(y), y, CORNERS[i][1] * half(y));
   const body = (from: number, to: number, part: Part) => {

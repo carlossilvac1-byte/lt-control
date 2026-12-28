@@ -52,6 +52,10 @@ Execute `supabase/migrations/20261228100000_lancamentos_romaneio.sql` uma vez no
 
 Execute `supabase/migrations/20261228110000_torres_montaveis.sql` uma vez no *SQL Editor*. A visão fica em *Composição de Torres > Torres montáveis*.
 
+## Atualização: regras por torre e ambiente único
+
+Execute `supabase/migrations/20261231100000_regras_por_torre.sql` uma vez no *SQL Editor*.
+
 ## Atualização: evolução do ambiente integrado
 
 Execute `supabase/migrations/20261230100000_motor_aptidao.sql` uma vez no *SQL Editor*. Regras e diagnóstico em `docs/EVOLUCAO.md`.

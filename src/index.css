@@ -29,6 +29,7 @@
   .slide-in { animation: slide .16s ease-out; }
   @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 }
-.tower-tip { padding: 0 4px; border: 0; background: #ffffffdd; color: #1a1f2e; font-size: 11px; font-weight: 600; line-height: 16px; box-shadow: none; }
-.tower-tip::before { display: none; }
-.leaflet-container.leaflet-container { background: #eef2f5; font: inherit; }
+.tower-names { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
+.tower-names button { position: absolute; left: 0; top: 0; padding: 0 5px; border: 2px solid; border-radius: 4px; background: #fffffff2; color: #1a1f2e; font-size: 12px; font-weight: 600; line-height: 17px; white-space: nowrap; pointer-events: auto; cursor: pointer; }
+.tower-names button[hidden] { display: none; }
+.maplibregl-map.maplibregl-map { position: absolute; font: inherit; }

@@ -12,13 +12,14 @@ import { rpc, useDetail, useEngineering, useVolumes, type Tower, type TowerType,
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
 import { SHAPE_FIELDS, type Shape } from '../three/tower';
+import { Board } from './board';
 import { ConstructionLists, Matrices, calcText } from './engineering';
 import { TowerStatus } from './mountable';
 
 export function Composition() {
   const { tab = '' } = useParams();
-  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Status por torre'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />
-    <WithProject>{(p) => tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={p.id} p={p} />}</WithProject></>;
+  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Status por torre'], ['quadro', 'Quadro da linha'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />
+    <WithProject>{(p) => tab === 'quadro' ? <Board key={p.id} p={p} /> : tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={p.id} p={p} />}</WithProject></>;
 }
 
 const FILTERS: Record<string, [string, (t: Tower, r?: Line) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.by.get(t.id)?.apt)], faltam: ['Não dá montagem', (t, r) => !r?.by.get(t.id)?.apt], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };

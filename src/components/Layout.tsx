@@ -42,7 +42,7 @@ function QuickSearch({ onClose }: { onClose: () => void }) {
   const pick = (i: number) => { items[i]?.run(); onClose(); };
   return (
     <Modal title="Pesquisa rápida" onClose={onClose}>
-      <input autoFocus className="input" aria-label="Pesquisar torre, material, projeto ou módulo" placeholder="Torre, material, projeto ou módulo" value={q}
+      <input autoFocus className="input" aria-label="Pesquisar torre, material, NF, fornecedor ou romaneio" placeholder="Torre, material, NF, fornecedor ou romaneio" value={q}
         onChange={(e) => { setQ(e.target.value); setAt(0); }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(a + 1, items.length - 1)); }

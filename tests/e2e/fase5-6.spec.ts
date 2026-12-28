@@ -1,47 +1,55 @@
 import { expect, test, type Page } from '@playwright/test';
+import { tiles } from './tiles';
 import { readFileSync } from 'node:fs';
 import { openWorkbook } from '../../src/importers/xlsx.ts';
 
 // Usa o projeto fictício já carregado e movimentado pelos testes anteriores.
 const shot = (page: Page, name: string) => page.screenshot({ path: `capturas/${name}.png` });
-test.describe.configure({ mode: 'serial' });
-let errors: string[] = [];
+test.describe.configure({ mode: 'serial', timeout: 120_000 }); test.use({ contextOptions: { reducedMotion: 'reduce' } }); // o 3D roda sem placa de vídeo no teste
+const slow = { timeout: 25_000 };
+let errors: string[] = []; const seen: string[] = [];
 test.beforeEach(async ({ page }) => {
   errors = []; page.on('pageerror', (e) => errors.push(e.message));
-  await page.route(/tile\.openstreetmap\.org|arcgisonline\.com/, (r) => r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#dfe8dc" stroke="#c3d0be"/></svg>' }));
+  await tiles(page, seen); seen.length = 0;
   await page.goto('/'); await page.getByLabel('E-mail').fill('admin@exemplo.test'); await page.getByLabel('Senha').fill('teste1234'); await page.getByRole('button', { name: 'Entrar', exact: true }).click(); await expect(page.getByLabel('Projeto aberto')).toBeVisible();
 });
 test.afterEach(() => expect(errors).toEqual([]));
 
-test('sem datum a linha aparece só em UTM; com datum confirmado, sobre o mapa', async ({ page }) => {
-  const tiles: string[] = []; page.on('request', (r) => { if (/openstreetmap|arcgis/.test(r.url())) tiles.push(r.url()); });
-  await page.goto('/#/'); await page.goto('/#/projetos'); const row = page.getByRole('row', { name: 'EXEMPLO-01' }); await expect(row).toBeVisible();
+test('sem datum a linha aparece só em escala; com datum, sobre o satélite e o relevo', async ({ page }) => {
+  await page.goto('/#/projetos'); await expect(page.getByRole('row', { name: 'EXEMPLO-01' })).toBeVisible(); const set = (v: string) => fetch('http://localhost:54321/sql', { method: 'POST', body: `update public.projects set crs_epsg=${v}, crs_confirmed_by=null, crs_confirmed_at=${v === 'null' ? 'null' : 'now()'} where code='EXEMPLO-01'` });
   // O projeto do primeiro teste já tem sistema de referência; retira para conferir o bloqueio.
-  await fetch('http://localhost:54321/sql', { method: 'POST', body: "update public.projects set crs_epsg=null, crs_confirmed_at=null, crs_confirmed_by=null where code='EXEMPLO-01'" });
-  await page.goto('about:blank'); tiles.length = 0; await page.goto('/'); await page.goto('/#/ambiente'); await expect(page.getByText('Planta em UTM, sem conversão.')).toBeVisible(); await expect(page.getByLabel('Planta da linha em UTM')).toBeVisible(); await expect(page.getByText('1/1', { exact: true })).toBeVisible(); expect(tiles).toEqual([]); await shot(page, '50-planta');
-  await fetch('http://localhost:54321/sql', { method: 'POST', body: "update public.projects set crs_epsg=31983, crs_confirmed_at=now() where code='EXEMPLO-01'" });
-  await page.reload(); await expect(page.getByLabel('Mapa da linha de transmissão')).toBeVisible(); await expect.poll(() => tiles.length).toBeGreaterThan(0); await expect(page.getByRole('button', { name: /Em montagem/ })).toContainText('1'); await page.waitForTimeout(500); await shot(page, '51-mapa');
-  await page.getByLabel('Localizar torre').fill('2/1'); await expect(page.getByRole('complementary', { name: 'Torre 2/1' })).toBeVisible(); await expect(page.getByRole('complementary', { name: 'Torre 2/1' })).toContainText('Lat./long.');
+  await set('null'); await page.goto('about:blank'); seen.length = 0; await page.goto('/#/ambiente'); await expect(page.getByText('Linha sem o terreno.')).toBeVisible(); await expect(page.locator('canvas')).toBeVisible(); await page.waitForTimeout(800); expect(seen).toEqual([]); await shot(page, '50-sem-datum');
+  await set('31983'); await page.reload(); const map = page.getByRole('img', { name: 'Linha de transmissão em 3D sobre o terreno' }); await expect(map).toBeVisible(); await expect.poll(() => seen.filter((u) => /World_Imagery/.test(u)).length).toBeGreaterThan(0); await expect.poll(() => seen.filter((u) => /terrarium/.test(u)).length).toBeGreaterThan(0); await expect(page.getByRole('button', { name: /Em montagem/ })).toContainText('1'); await page.waitForTimeout(2500); await shot(page, '51-terreno');
+  await page.getByLabel('Localizar torre').fill('2/1'); const dock = page.getByRole('complementary', { name: 'Torre 2/1' }); await expect(dock).toContainText('Lat./long.', slow); await expect(page.locator('.tower-names button', { hasText: '2/1' })).toBeVisible(slow); await page.waitForTimeout(2500); await shot(page, '51-torre');
   // Trocar o sistema de referência mostra o resultado antes de salvar.
-  await page.getByRole('button', { name: 'Posição no mapa' }).click(); const pos = page.getByRole('region', { name: 'Posição no mapa' }); const before = await pos.locator('dd').first().innerText(); await pos.getByLabel('Sistema de referência').selectOption('31982'); await expect(pos.locator('dd').first()).not.toHaveText(before); await pos.getByRole('button', { name: 'Cancelar' }).click(); await expect(pos).toHaveCount(0);
+  await page.getByRole('button', { name: 'Posição da linha' }).click(); const pos = page.getByRole('region', { name: 'Posição da linha' }); const before = await pos.locator('dd').first().innerText(); await pos.getByLabel('Sistema de referência').selectOption('31982'); await expect(pos.locator('dd').first()).not.toHaveText(before); await pos.getByRole('button', { name: 'Cancelar' }).click(); await expect(pos).toHaveCount(0);
+});
+
+test('fuso errado é percebido pelo relevo e corrigido com um clique', async ({ page }) => {
+  // Relevo fictício: só as posições do fuso 23S têm as cotas da lista.
+  await page.route(/elevation-tiles-prod\/terrarium\/11\//, (r) => { const x = Number(r.request().url().split('/').at(-2)); const lon = (x / 2048) * 360 - 180; return lon > -48.5 && lon < -42 ? r.fallback() : r.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: readFileSync('tests/fixtures/satelite.png') }); });
+  const sql = (q: string) => fetch('http://localhost:54321/sql', { method: 'POST', body: q });
+  await sql("update public.tower_revisions set ground_elevation_m = 203 where true"); await sql("update public.projects set crs_epsg=31981 where code='EXEMPLO-01'"); await page.goto('/#/ambiente'); await page.reload(); await expect(page.getByRole('alert')).toContainText('fuso errado', slow); await page.getByRole('button', { name: 'Usar SIRGAS 2000 / UTM 23S' }).click(); await expect(page.getByText('Linha reposicionada em SIRGAS 2000 / UTM 23S')).toBeVisible(); await expect(page.getByRole('alert').filter({ hasText: 'fuso errado' })).toHaveCount(0);
 });
 
 test('telas de situação não caem quando as listas chegam por último', async ({ page }) => {
   await page.route(/config_options/, async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
-  for (const u of ['ambiente', 'ambiente/3d', 'ambiente/grade', 'montagem', 'composicao', 'dashboard', '', 'expedicao', 'operacao', 'relatorios', 'estoque']) { await page.goto('/#/' + u); await page.reload(); await page.waitForTimeout(1100); await expect(page.getByText('Esta tela encontrou um erro.')).toHaveCount(0); }
+  for (const u of ['ambiente', 'composicao/quadro', 'montagem', 'composicao', 'dashboard', '', 'expedicao', 'operacao', 'relatorios', 'estoque']) { await page.goto('/#/' + u); await page.reload(); await page.waitForTimeout(1100); await expect(page.getByText('Esta tela encontrou um erro.')).toHaveCount(0); }
 });
 
 test('linha do tempo 4D percorre só os registros reais, na mesma tela', async ({ page }) => {
-  await page.goto('/#/ambiente/grade'); await page.getByRole('button', { name: 'Linha do tempo' }).click(); const bar = page.getByRole('region', { name: 'Linha do tempo 4D' }); await expect(bar.getByText('Neste dia:')).toBeVisible(); await expect(bar).toContainText('volumes recebidos'); await expect(bar).toContainText('1 montagem iniciada');
-  await expect(page.getByRole('button', { name: /^Torre 1\/1, XA1, Em montagem/ })).toBeVisible(); await shot(page, '52-evolucao');
+  await page.goto('/#/ambiente'); await page.getByRole('button', { name: 'Linha do tempo' }).click(); const bar = page.getByRole('region', { name: 'Linha do tempo 4D' }); await expect(bar.getByText('Neste dia:')).toBeVisible(); await expect(bar).toContainText('volumes recebidos'); await expect(bar).toContainText('1 montagem iniciada');
+  const box = page.getByRole('region', { name: 'Situação da linha' }); await expect(box.getByRole('button', { name: /Em montagem/ })).toContainText('1'); await shot(page, '52-evolucao');
   // Antes do primeiro registro nada está disponível.
-  await bar.getByRole('textbox', { name: 'De' }).fill('2020-01-01'); await bar.getByLabel('Data na linha do tempo').fill('0'); await expect(page.getByRole('button', { name: /^Torre 1\/1, XA1, Não iniciada/ })).toBeVisible(); await expect(bar).toContainText('nenhum registro');
-  await bar.getByRole('button', { name: 'Reproduzir' }).click(); await bar.getByRole('button', { name: 'Próximo registro' }).click(); await page.getByRole('button', { name: 'Linha do tempo' }).click(); await expect(page.getByRole('button', { name: /^Torre 1\/1, XA1, Em montagem/ })).toBeVisible();
+  await bar.getByRole('textbox', { name: 'De' }).fill('2020-01-01'); await bar.getByLabel('Data na linha do tempo').fill('0'); await expect(box.getByRole('button', { name: /Não iniciadas/ })).toContainText('4'); await expect(box).toContainText('Em 01/01/2020'); await expect(bar).toContainText('nenhum registro');
+  // A reprodução vai de registro em registro, sem passar por dias vazios.
+  await bar.getByRole('button', { name: 'Reproduzir' }).click(); await expect(box.getByRole('button', { name: /Em montagem/ })).toContainText('1', { timeout: 15000 }); await page.getByRole('button', { name: 'Linha do tempo' }).click(); await expect(box).toContainText('Linha inteira');
 });
 
-test('3D mostra a linha inteira; a torre abre ao lado e segue as medidas da lista', async ({ page }) => {
-  await page.goto('/#/ambiente/3d'); await expect(page.getByText('Representação simplificada.')).toBeVisible(); await expect(page.locator('canvas')).toBeVisible(); await page.waitForTimeout(1200); await shot(page, '53-linha-3d');
-  await page.getByLabel('Localizar torre').fill('1/1'); const dock = page.getByRole('complementary', { name: /^Torre/ }); await expect(dock).toContainText('XA1'); await page.waitForTimeout(1500); await shot(page, '54-torre');
+test('ambiente único: cores seguem os lançamentos, a torre abre ao lado e segue as medidas da lista', async ({ page }) => {
+  await page.goto('/#/ambiente/3d'); await expect(page).toHaveURL(/#\/ambiente$/); await expect(page.getByText('Torre simplificada:')).toBeVisible(); await expect(page.getByRole('button', { name: 'Grade' })).toHaveCount(0); await expect(page.locator('canvas')).toBeVisible(); await page.waitForTimeout(1500); await shot(page, '53-linha-3d');
+  await page.getByLabel('Localizar torre').fill('1/1'); const dock = page.getByRole('complementary', { name: /^Torre/ }); await expect(dock).toContainText('XA1'); await expect(dock).toContainText('Materiais recebidos'); await expect(dock).toContainText('no canteiro', slow); await page.waitForTimeout(2500); await shot(page, '54-torre');
+  const tag = page.locator('.tower-names button', { hasText: '1/1' }); await expect(tag).toHaveCSS('border-top-color', 'rgb(37, 99, 235)', slow);
   await page.getByRole('button', { name: 'Próxima torre' }).click(); await expect(dock.getByRole('heading', { name: 'Torre 1/2' })).toBeVisible(); await page.getByLabel('Localizar torre').fill('2/1'); await expect(dock).toContainText('XE1'); await dock.getByRole('tab', { name: '3D' }).click(); await expect(dock.getByText('até a engenharia informar as medidas do tipo XE1')).toBeVisible(); await page.waitForTimeout(1200); await shot(page, '55-estaiada');
   await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); const d = page.getByRole('dialog'); await d.getByLabel('Distância entre as bases').fill('16'); await d.getByLabel('Distância entre os topos').fill('30'); await d.getByLabel('Distância do eixo ao estai').fill('24'); await d.getByRole('button', { name: 'Salvar medidas' }).click(); await expect(page.getByText('Medidas do desenho salvas.')).toBeVisible();
 });

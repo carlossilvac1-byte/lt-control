@@ -75,7 +75,7 @@ select t.falha('ordem que saiu não muda', format($$select public.save_shipment(
 select public.advance_shipment(:'sid',(select id from public.config_options where code='delivered'),null,null);
 -- montagem
 select t.ok('expedir e entregar não monta a torre', not exists (select 1 from public.assembly_records where tower_id=:'t11'));
-select t.falha('apontar montagem exige liberação', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','status_id',(select id from public.config_options where code='in_progress'),'reference_date',current_date-1,'started_on',current_date-1,'progress',10))$$,:'t11'), 'Libere a torre');
+select t.falha('apontar montagem incompleta exige liberação', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','status_id',(select id from public.config_options where code='in_progress'),'reference_date',current_date-1,'started_on',current_date-1,'progress',10))$$,:'t12'), 'não está completo');
 select t.falha('liberar torre incompleta exige justificativa', format($$select public.release_tower('%s','')$$,:'t12'), 'justificativa');
 select public.release_tower(:'t11','');
 select t.falha('concluir exige 100%', format($$select public.record_assembly(jsonb_build_object('tower_id','%s','version',2,'status_id',(select id from public.config_options where code='done'),'reference_date',current_date-1,'started_on',current_date-2,'progress',90))$$,:'t11'), '100%');
@@ -180,6 +180,47 @@ select t.falha('só material no canteiro pode ser consumido', format($$select pu
 select t.ok('consulta individual acha por fornecedor, romaneio e material', (public.search_labels(:'p1','{"view":"site"}')->>'total')::int >= 6 and public.search_labels(:'p1','{}')->'rows'->0 ? 'supplier');
 select public.set_tower_shape((select id from public.tower_types where project_id=:'p1' and code='AA'),'{"base_m":8.5}');
 select t.falha('medida fora do limite é recusada', format($$select public.set_tower_shape((select id from public.tower_types where project_id='%s' and code='AA'),'{"base_m":900}')$$,:'p1'), '0,3 e 120');
+-- material só para a torre certa: a trava está no banco, não na tela
+select v.id ve from public.packaging_volumes v join public.packaging_matrix_revisions r on r.id=v.matrix_revision_id and r.status='effective' where v.project_id=:'p1' and v.configuration='EXT 6,0M - EE' \gset
+select v.id vx from public.packaging_volumes v join public.packaging_matrix_revisions r on r.id=v.matrix_revision_id and r.status='effective' where v.project_id=:'p1' and v.configuration='EXT 6,0M - AA' \gset
+select id t21 from public.towers where project_id=:'p1' and number='2/1' \gset
+create function pg_temp.lan(p uuid, nf text, l jsonb, m jsonb default '{}') returns jsonb language sql as $$ select jsonb_build_object('id',gen_random_uuid(),'project_id',p,'kind','steel','received_on',current_date-1,'invoice',nf,'supplier','Fab','lines',jsonb_build_array(l)) || m $$;
+select t.falha('lançamento para tipo diferente do volume é recusado', format($$select public.register_entries(pg_temp.lan('%s','C1',jsonb_build_object('volume_id','%s','type','AA','quantity',1)))$$,:'p1',:'ve'), 'é do tipo EE, e o lançamento é para AA');
+select t.falha('lançamento para torre de outro tipo é recusado', format($$select public.register_entries(pg_temp.lan('%s','C1',jsonb_build_object('volume_id','%s','tower_id','%s','quantity',1)))$$,:'p1',:'ve',:'t12'), 'a torre 1/2 é AA');
+select t.falha('volume do mesmo tipo fora da composição é recusado', format($$select public.register_entries(pg_temp.lan('%s','C1',jsonb_build_object('volume_id','%s','tower_id','%s','quantity',1)))$$,:'p1',:'vx',:'t12'), 'A composição da torre 1/2 não tem');
+select t.falha('texto de volume que não existe na matriz é recusado', format($$select public.register_entries(pg_temp.lan('%s','C1','{"description":"EXT 9,0M - AA (VOL.1/1)","type":"AA","quantity":1}'))$$,:'p1'), 'não está na matriz');
+select t.falha('etiqueta para torre de outro tipo é recusada', format($$select public.register_receipt(pg_temp.rec(gen_random_uuid(),'%s',jsonb_build_array(jsonb_build_object('volume_id','%s','tower_id','%s'))))$$,:'p1',:'ve',:'t12'), 'Material incompatível');
+select t.ok('nada foi gravado pelas tentativas recusadas', not exists (select 1 from public.inventory_receipts where project_id=:'p1' and invoice_number='C1'));
+select t.falha('torre não recebe mais do que a composição pede', format($$select public.register_entries(pg_temp.lan('%s','C2',jsonb_build_object('volume_id','%s','tower_id','%s','quantity',4)))$$,:'p1',:'ve',:'t21'), 'só precisa receber mais 3');
+select public.register_entries(pg_temp.lan(:'p1','C2',jsonb_build_object('volume_id',:'ve','type','EE','tower_id',:'t21','quantity',2)));
+select t.ok('recebimento parcial fica destinado à torre e some do saldo livre', (select x @> '{"needed":3,"held":2,"missing":1}' from jsonb_array_elements(public.tower_materials(:'t21')->'volumes') x where x->>'id'=:'ve') and (select (x->>'free')::int=0 and (x->>'received')::int=2 from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'ve') and t.coerente(:'p1'));
+select t.falha('lançamento igual na mesma NF é recusado', format($$select public.register_entries(pg_temp.lan('%s','C2',jsonb_build_object('volume_id','%s','quantity',2)))$$,:'p1',:'ve'), 'Já existe um lançamento igual');
+select t.ok('com confirmação, a repetição entra', (public.register_entries(pg_temp.lan(:'p1','C2',jsonb_build_object('volume_id',:'ve','quantity',2),'{"allow_repeat":true}'))->>'labels')::int=2);
+select t.ok('planilha reconhece o que já foi digitado, sem duplicar', (public.register_entries(pg_temp.lan(:'p1','C2',jsonb_build_object('volume_id',:'ve','quantity',2,'line_key','kx')))->>'skipped')::int=1);
+select t.falha('reserva para torre de outro tipo é recusada', format($$select public.reserve_volumes('%s',(select array_agg(id) from (select l.id from public.volume_labels l where l.packaging_volume_id='%s' and not exists (select 1 from public.inventory_reservations r where r.volume_label_id=l.id) limit 1) z))$$,:'t12',:'ve'), '');
+select t.falha('saída de volume sem torre é recusada', format($$select public.save_shipment(jsonb_build_object('id',gen_random_uuid(),'project_id','%s','lines',jsonb_build_array(jsonb_build_object('volume_id','%s','quantity',1))))$$,:'p1',:'ve'), 'Informe a torre');
+select t.falha('saída de volume para torre de outro tipo é recusada', format($$select public.save_shipment(jsonb_build_object('id',gen_random_uuid(),'project_id','%s','request',jsonb_build_object('tower_id','%s'),'lines',jsonb_build_array(jsonb_build_object('volume_id','%s','quantity',1))))$$,:'p1',:'t12',:'ve'), 'Material incompatível');
+-- solicitação numerada e romaneio emitido
+select gen_random_uuid() s10 \gset
+select public.save_shipment(jsonb_build_object('id',:'s10','project_id',:'p1','destination','Torre 2/1','plate','aaa1a11','request',jsonb_build_object('tower_id',:'t21'),'lines',jsonb_build_array(jsonb_build_object('volume_id',:'ve','quantity',1))));
+select t.ok('solicitação sem número recebe o seguinte, e a torre principal vale para os volumes', (select request->>'number'='238' from public.shipments where id=:'s10') and (select bool_and(tower_id=:'t21') from public.shipment_items where shipment_id=:'s10'));
+select t.falha('número de solicitação não se repete', format($$select public.save_shipment(jsonb_build_object('id','%s','project_id','%s','request','{"number":"237"}'::jsonb))$$,:'s10',:'p1'), 'já existe neste projeto');
+create temp table rom (k text, v jsonb); insert into rom values ('a', public.issue_romaneio(:'s10'));
+reset role; insert into storage.objects(bucket_id,name) values ('project-files', :'p1'||'/evidencias/rom1'); set role authenticated;
+select public.attach_romaneio((select (v->>'id')::uuid from rom where k='a'), jsonb_build_object('name','r.pdf','path',:'p1'||'/evidencias/rom1','size',10,'type','application/pdf','sha256',repeat('a',64)));
+insert into rom values ('b', public.issue_romaneio(:'s10'));
+select public.save_shipment(jsonb_build_object('id',:'s10','project_id',:'p1','destination','Torre 2/1','driver','Fulano','plate','aaa1a11')); insert into rom values ('c', public.issue_romaneio(:'s10'));
+select t.ok('romaneio repetido devolve o mesmo arquivo; mudança gera revisão com o mesmo número', (select v @> '{"number":1,"revision":0}' and v->>'path' is null from rom where k='a') and (select v @> '{"number":1,"revision":0}' and v->>'path' is not null from rom where k='b') and (select v @> '{"number":1,"revision":1}' from rom where k='c'));
+select t.ok('saída lista os romaneios emitidos', (select jsonb_array_length(x->'docs')=1 from jsonb_array_elements(public.shipments_overview(:'p1')) x where x->>'id'=:'s10'));
+select public.advance_shipment(:'s10',(select id from public.config_options where code='in_transit'),null,null);
+select t.falha('a mesma saída não é baixada duas vezes', format($$select public.save_shipment(jsonb_build_object('id','%s','project_id','%s'))$$,:'s10',:'p1'), 'já saiu');
+-- previsão e liberação automática
+select t.ok('torre desconhecida impede a programação inteira', public.set_tower_plans(:'p1','[{"number":"1/2","date":"2027-01-10"},{"number":"8/8","date":"2027-01-10"}]') @> '{"saved":0,"unknown":["8/8"]}' and not exists (select 1 from public.tower_plans));
+select t.ok('data prevista aparece na situação da linha e pode ser retirada', public.set_tower_plans(:'p1','[{"number":"1/2","date":"2027-01-10"}]') @> '{"saved":1}' and t.sit(:'p1','1/2')->>'plan'='2027-01-10' and public.set_tower_plans(:'p1','[{"number":"1/2","date":""}]') @> '{"saved":0}' and t.sit(:'p1','1/2')->>'plan' is null);
+select public.register_entries(pg_temp.lan(:'p1','C3',v)) from (select jsonb_build_object('volume_id',x->>'id','quantity',(x->>'missing')::int) v from jsonb_array_elements(public.tower_materials(:'t21')->'volumes') x where (x->>'missing')::int > 0) z;
+select t.ok('estaiada completa fica apta', t.sit(:'p1','2/1') @> '{"s":"apt"}');
+select public.record_assembly(jsonb_build_object('tower_id',:'t21','version',1,'status_id',(select id from public.config_options where code='in_progress'),'progress',5,'started_on',current_date,'reference_date',current_date));
+select t.ok('torre apta começa sem liberação manual, com o material reservado e o registro', t.sit(:'p1','2/1') @> '{"s":"assembly"}' and (select bool_and((x->>'alloc')::int=0 and (x->>'missing')::int=0) from jsonb_array_elements(public.tower_materials(:'t21')->'volumes') x) and public.tower_sheet(:'t21')->'assembly'->>'release_note' like 'Liberação automática%' and t.coerente(:'p1'));
 select t.falha('ninguém grava aptidão pela tela', $$update public.tower_aptitude set apt=true where true$$, 'permission denied');
 reset role;
 select t.como('eng@t'); set role authenticated;
@@ -187,6 +228,9 @@ select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p
 select t.ok('outro projeto: 3D, 4D e relatórios vazios', public.line_geometry(:'p1') is null and public.timeline(:'p1') is null and public.labels_report(:'p1',false) is null and public.movements_report(:'p1',null,null) is null and public.missing_items(:'p1') is null and public.assembly_report(:'p1') is null);
 select t.ok('outro projeto: lançamentos, saldo e stubs vazios', public.entries_overview(:'p1') is null and public.stock_items(:'p1') is null and public.stubs_overview(:'p1') is null and public.entry_keys(:'p1') is null and not exists (select 1 from public.stub_items) and not exists (select 1 from public.item_codes));
 select t.ok('outro projeto: aptidão, estoque e materiais vazios', public.line_status(:'p1') is null and public.stock_summary(:'p1') is null and public.tower_materials(:'t11') is null and not exists (select 1 from public.tower_aptitude));
+select t.falha('outro projeto: não emite romaneio', format($$select public.issue_romaneio('%s')$$,:'s10'), 'não permite');
+select t.falha('outro projeto: não programa montagem', format($$select public.set_tower_plans('%s','[]')$$,:'p1'), 'não permite');
+select t.ok('outro projeto: romaneios e previsões vazios', not exists (select 1 from public.shipment_documents) and not exists (select 1 from public.tower_plans));
 select t.falha('outro projeto: não muda a posição da linha', format($$select public.set_project_crs('%s',31983)$$,:'p1'), 'não permite');
 select t.ok('outro projeto: montáveis e espera vazios', public.assembly_potential(:'p1') is null and not exists (select 1 from public.pending_entries));
 select t.falha('outro projeto: não libera tipo', format($$select public.prepare_type('%s','AA',null)$$,:'p1'), 'não permite');

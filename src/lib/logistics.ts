@@ -13,7 +13,7 @@ export type StubPosition = { id: string; type: string; position: string; main: b
 export type Stubs = { positions: StubPosition[]; types: { type: string; towers: number; needed: number | null; stubs: number | null; ready: number | null }[]; loose: { type: string; position: string; received: number }[] };
 export type Template = { title?: string; subtitle?: string; logo?: string; approvals?: string[]; price?: number | null };
 export type Request = Partial<Record<'number' | 'requested_on' | 'section' | 'front' | 'requester' | 'role' | 'priority' | 'tower_id' | 'vehicle' | 'reason' | 'details', string>>;
-export const REQUEST_TITLE = 'SOLICITAÇÃO DE MATERIAL'; export const APPROVALS = ['Solicitante', 'Gestor do lote solicitante', 'Gestor do lote', 'Hub logístico'];
+export const REQUEST_TITLE = 'SOLICITAÇÃO DE MATERIAL'; export const APPROVALS = ['Solicitante', 'Responsável pela obra - lote solicitante', 'Responsável pela obra', 'Conferência do Hub Logístico'];
 
 const use = <T,>(fn: string, p: string) => useQuery({ queryKey: ['ops', fn, p], queryFn: () => rpc<T>(fn, { p_project: p }), staleTime: 15_000 });
 export const useEntries = (p: string) => use<Entry[]>('entries_overview', p);
@@ -25,7 +25,7 @@ export type Kit = [Stage, number | null, number];
 /** O que falta por medida. "Impede" indica que nem o saldo do pátio atende; sem ele, há material, mas já destinado a outra torre. */
 export type Lack = [Stage, number | null, number, boolean];
 export type Situation = 'apt' | 'pending' | 'assembly' | 'done' | 'none';
-export type LineTower = { id: string; s: Situation; apt: boolean; need: number; have: number; kits: Kit[]; lack: Lack[]; first_on: string | null; ready_on: string | null };
+export type LineTower = { id: string; s: Situation; apt: boolean; need: number; have: number; kits: Kit[]; lack: Lack[]; first_on: string | null; ready_on: string | null; plan: string | null };
 export type Gap = { type: string; volume_id: string | null; label: string; missing: number; towers: number; blocks: number; weight: number | null };
 export type TypeStep = { type: string; guyed: boolean; mast: boolean; shape: import('../three/tower').Shape | null; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number };
 type LineStatus = { towers: LineTower[]; gaps: Gap[]; types: TypeStep[]; updated_at: string | null };

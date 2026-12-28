@@ -43,4 +43,26 @@ Usa datas de recebimento dos volumes que atendem cada torre, saídas, chegadas e
 
 - O 3D usa altura, extensão, pernas e mastros de cada torre. Largura do corpo, mísulas e estais são ilustrativos até a engenharia informar as medidas do tipo em Regras por tipo. A treliça é sempre ilustrativa.
 - O terreno do 3D é uma faixa que liga as cotas das torres da lista. Não é levantamento topográfico.
-- Mapa e satélite vêm de serviços externos, que recebem a região consultada. A Grade e o 3D não usam serviço externo.
+- Satélite, nomes e relevo vêm de serviços externos, que recebem a região consultada. O Quadro da linha não usa serviço externo.
+
+## 6. Material só para a torre certa
+
+A compatibilidade é conferida no banco, em gatilhos das tabelas de volumes, reservas e itens de saída. Vale para qualquer tela, importação ou função.
+
+- Volume de um tipo não é lançado, reservado nem expedido para torre de outro tipo.
+- Volume do mesmo tipo, mas fora da composição da torre (outra extensão ou perna), também é recusado.
+- Com a torre informada no recebimento, o material fica reservado para ela, até o limite que falta.
+- Todo volume de torre que sai precisa indicar a torre.
+- Lançamento igual na mesma NF (fornecedor, romaneio, material e quantidade) pede confirmação. A importação de planilha reconhece o que já foi digitado e não duplica.
+
+## 7. Romaneio
+
+Cada solicitação tem um romaneio com número sequencial por projeto. O PDF emitido fica guardado. Sem mudança, o sistema devolve o mesmo arquivo; com mudança, emite uma revisão com o mesmo número. Campo sem cadastro sai em branco.
+
+## 8. Liberação e previsão
+
+Torre apta está liberada: ao apontar o início da montagem, o sistema reserva o material dela e registra a liberação automática. Torre incompleta continua exigindo justificativa. A data prevista é informada por quem planeja, uma a uma ou colada do Excel, e nunca é calculada.
+
+## 9. Ambiente 3D único
+
+Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres nas coordenadas UTM convertidas pelo sistema de referência do projeto. O sistema compara as cotas da lista com o relevo e avisa quando o fuso está errado; o datum continua vindo da engenharia. Sem sistema de referência, a linha aparece em escala, sem serviço externo.

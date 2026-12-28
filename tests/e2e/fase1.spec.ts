@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { tiles } from './tiles';
 
 const sql = async (q: string) => { const r = await fetch('http://localhost:54321/sql', { method: 'POST', body: q }); const j = await r.json(); if (!r.ok) throw new Error(j.erro); return j; };
 const shot = (page: Page, name: string) => page.screenshot({ path: `capturas/${name}.png` });
@@ -17,7 +18,7 @@ async function login(page: Page, email: string) {
 }
 test.describe.configure({ mode: 'serial' });
 let errors: string[] = [];
-test.beforeEach(({ page }) => { errors = []; page.on('pageerror', (e) => errors.push(e.message)); });
+test.beforeEach(async ({ page }) => { errors = []; page.on('pageerror', (e) => errors.push(e.message)); await tiles(page); });
 test.afterEach(() => expect(errors).toEqual([]));
 
 test('cadastro fica pendente até o administrador liberar', async ({ page }) => {
@@ -121,7 +122,7 @@ test('celular e tablet: menu recolhido e sem rolagem lateral da página', async 
   for (const [w, h] of [[390, 844], [820, 1180]]) {
     await page.setViewportSize({ width: w, height: h }); await page.context().clearCookies(); await page.goto('/'); await page.evaluate(() => localStorage.clear()); await page.reload();
     await login(page, 'admin@exemplo.test'); await expect(page.getByRole('heading', { name: 'Ambiente Integrado' })).toBeVisible();
-    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'dashboard', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'expedicao', 'montagem', 'ambiente/3d', 'ambiente/grade', 'estoque/patio', 'estoque/volumes', 'relatorios']) {
+    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'dashboard', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'expedicao', 'montagem', 'composicao/quadro', 'estoque/patio', 'estoque/volumes', 'relatorios']) {
       await page.goto(`/#/${r}`); await page.waitForTimeout(300);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${r} em ${w}px`).toBe(true);
       if (w === 390 && r === 'projetos?novo=1') { await shot(page, '11-celular-form'); await page.getByRole('button', { name: 'Cancelar' }).click(); }

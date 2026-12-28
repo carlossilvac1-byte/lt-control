@@ -3,11 +3,11 @@ import { State } from '../components/ui';
 import type * as Scenes from '../three/scenes';
 
 /** Carrega o motor 3D só quando a tela é aberta. */
-export function useScene<S extends { dispose: () => void }>(make: (lib: typeof Scenes, el: HTMLDivElement) => S) {
+export function useScene<S extends { dispose: () => void }, L = typeof Scenes>(make: (lib: L, el: HTMLDivElement) => S, load: () => Promise<L> = () => import('../three/scenes') as Promise<L>) {
   const el = useRef<HTMLDivElement>(null); const [scene, setScene] = useState<S | null>(null); const [error, setError] = useState(''); const fn = useRef(make);
   useEffect(() => {
     let s: S | undefined, off = false;
-    import('../three/scenes').then((lib) => { if (!off && el.current) { s = fn.current(lib, el.current); setScene(s); } }).catch(() => setError('Este navegador ou computador não abriu a visualização 3D. Atualize o navegador ou ative a aceleração gráfica.'));
+    load().then((lib) => { if (!off && el.current) { s = fn.current(lib, el.current); setScene(s); } }).catch(() => setError('Este navegador ou computador não abriu a visualização 3D. Atualize o navegador ou ative a aceleração gráfica.'));
     return () => { off = true; s?.dispose(); setScene(null); };
   }, []);
   return { el, scene, error };
