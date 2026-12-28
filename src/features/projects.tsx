@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { DataTable } from '../components/DataTable';
 import { Badge, Button, Drawer, Field, FormError, Modal, State, useFeedback } from '../components/ui';
 import { run, useCompanies, useOptions, useProjects, useSave } from '../lib/api';
 import { CRS, crsLabel, date, dateTime, num, parseDecimal, plain } from '../lib/format';
@@ -31,7 +32,7 @@ export function Projects() {
   return (
     <>
       <div className="panel">
-        <div className="flex flex-wrap gap-3 p-3 border-b border-line">
+        <div className="bar">
           <input className="input max-w-sm" aria-label="Filtrar projetos" placeholder="Filtrar por código, nome, lote ou empresa" value={q} onChange={(e) => setQ(e.target.value)} />
           <select className="input max-w-52" aria-label="Filtrar por situação" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Todas as situações</option>{statuses.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -40,18 +41,8 @@ export function Projects() {
         </div>
         <State loading={isLoading} error={error} retry={refetch}
           empty={!rows.length && (data?.length ? 'Nenhum projeto corresponde ao filtro.' : me?.is_admin ? 'Nenhum projeto cadastrado. Use “Novo projeto” para começar.' : 'Você ainda não está vinculado a nenhum projeto.')}>
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead><tr>{['Código', 'Projeto', 'Lotes', 'Tensão', 'Extensão', 'Construtora', 'Término previsto', 'Situação'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
-              <tbody>{rows.map((p) => (
-                <tr key={p.id} className="hover:bg-canvas cursor-pointer" onClick={() => setParams({ id: p.id })}>
-                  <td className="td whitespace-nowrap"><button type="button" className="font-semibold text-brand-dark">{p.code}</button></td>
-                  <td className="td min-w-56">{p.name}</td><td className="td">{p.lots.map((l) => l.code).join(', ')}</td>
-                  <td className="td whitespace-nowrap">{p.voltage_kv && `${num(p.voltage_kv)} kV`}</td><td className="td whitespace-nowrap">{p.length_km && `${num(p.length_km)} km`}</td>
-                  <td className="td">{company(p.contractor_id)}</td><td className="td">{date(p.planned_end)}</td><td className="td">{badge(p)}</td>
-                </tr>))}</tbody>
-            </table>
-          </div>
+          <DataTable rows={rows} exportName="Projetos" onRow={(p) => setParams({ id: p.id })} cols={[{ key: 'c', label: 'Código', value: (p) => p.code }, { key: 'n', label: 'Projeto', value: (p) => p.name, className: 'min-w-56' }, { key: 'l', label: 'Lotes', value: (p) => p.lots.map((l) => l.code).join(', ') }, { key: 'kv', label: 'Tensão (kV)', num: true, value: (p) => (p.voltage_kv == null ? null : Number(p.voltage_kv)) }, { key: 'km', label: 'Extensão (km)', num: true, value: (p) => (p.length_km == null ? null : Number(p.length_km)) },
+            { key: 'b', label: 'Construtora', value: (p) => company(p.contractor_id) }, { key: 'e', label: 'Término previsto', value: (p) => p.planned_end }, { key: 's', label: 'Situação', value: (p) => statuses.find((o) => o.id === p.status_id)?.label, render: badge }]} />
         </State>
       </div>
       {viewing && !editing && <Details p={viewing} badge={badge(viewing)} company={company} onClose={close} onEdit={can('project.manage', viewing.id) ? () => setParams({ editar: viewing.id }) : undefined} />}

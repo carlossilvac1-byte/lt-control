@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { DataTable, type Col } from '../components/DataTable';
 import { ton } from '../components/common';
-import { Badge, State } from '../components/ui';
+import { Badge, Facts, State } from '../components/ui';
 import { num, qty } from '../lib/format';
 import { SITUATION, kitKey, kitLabel, lackText, useLine, type Kit, type Lack, type Line } from '../lib/logistics';
 import { useTowers, type Tower } from '../lib/ops';
@@ -26,6 +26,7 @@ export function TowerStatus({ p }: { p: Project }) {
       ...[...used.values()].sort((a, b) => rank.indexOf(a[0]) - rank.indexOf(b[0]) || (a[1] ?? 0) - (b[1] ?? 0)).map(([stage, measure]) => { const key = kitKey(stage, measure); const q = (t: Tower) => r?.by.get(t.id)?.kits.find((k) => kitKey(k[0], k[1]) === key)?.[2]; return n(key, kitLabel(stage, measure), q, (t) => { const v = q(t); return v ? <span className={`inline-block min-w-7 px-1 rounded text-center font-semibold ${TONE[tone(r?.by.get(t.id)?.lack.find((l) => kitKey(l[0], l[1]) === key))]}`}>{num(v)}</span> : ''; }); })];
   }, [list, r, item]);
   const cur = T.data?.find((t) => t.id === open); const ok = list.filter((t) => r?.by.get(t.id)?.apt).length;
-  return <><Prepare p={p} /><div className="panel"><div className="flex flex-wrap gap-3 p-3 border-b border-line items-center">{bar}<span className="ml-auto flex gap-4 text-muted"><span><span className="inline-block size-3 rounded-sm bg-teal-50 border border-teal-200 mr-1.5" />necessário</span><span><span className="inline-block size-3 rounded-sm bg-red-100 border border-red-200 mr-1.5" />falta no estoque</span><span><span className="inline-block size-3 rounded-sm bg-amber-100 border border-amber-300 mr-1.5" />destinado a outra torre</span></span></div>
+  const every = T.data ?? [], count = (s: string) => every.filter((t) => r?.by.get(t.id)?.s === s).length, out = every.filter((t) => !r?.by.get(t.id)?.need).length;
+  return <>{every.length > 0 && <Facts items={[['Torres do projeto', num(every.length)], ['Aptas para montagem', num(count('apt')), undefined, 'good'], ['Com pendência', num(count('pending')), undefined, count('pending') ? 'bad' : undefined], ['Em montagem ou montadas', num(count('assembly') + count('done'))], ['Fora da conta', num(out), out ? 'sem composição calculada' : undefined, out ? 'warn' : undefined]]} />}<Prepare p={p} /><div className="panel"><div className="bar">{bar}<span className="ml-auto flex gap-4 text-muted"><span><span className="inline-block size-3 rounded-sm bg-teal-50 border border-teal-200 mr-1.5" />necessário</span><span><span className="inline-block size-3 rounded-sm bg-red-100 border border-red-200 mr-1.5" />falta no estoque</span><span><span className="inline-block size-3 rounded-sm bg-amber-100 border border-amber-300 mr-1.5" />destinado a outra torre</span></span></div>
     <State loading={T.isLoading || X.isLoading} error={T.error ?? X.error} retry={X.refetch} empty={T.data && !T.data.length && 'Importe a lista de construção em Projetos e Engenharia para ver as torres.'}><DataTable rows={list} cols={cols} onRow={(t) => setOpen(t.id)} exportName={`${p.code} status por torre`} footer={`${qty(list.length, 'torre', 'torres')} · ${num(ok)} dão montagem · ${num(list.length - ok)} não dão · ${ton(list.reduce((a, t) => a + (t.weight ?? 0), 0))} previstas`} /></State></div>{cur && <TowerSheet tower={cur} p={p} onClose={() => setOpen(null)} />}</>;
 }

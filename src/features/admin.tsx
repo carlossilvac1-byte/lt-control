@@ -1,7 +1,8 @@
 import { Fragment, useState } from 'react';
-import { NavLink, useParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
-import { Badge, Button, Field, FormError, Modal, PageTitle, State, useFeedback } from '../components/ui';
+import { DataTable } from '../components/DataTable';
+import { Badge, Button, Field, FormError, Modal, PageTitle, State, useFeedback, type TabItem } from '../components/ui';
 import { PAGE, run, useAudit, useCompanies, useOptions, useProjects, useRoles, useSave, useUsers } from '../lib/api';
 import { dateTime, plain } from '../lib/format';
 import { message } from '../lib/errors';
@@ -9,20 +10,16 @@ import { useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import type { Audit, Color, Member, Option, Profile } from '../lib/types';
 import { Companies, KINDS } from './companies';
-import { Projects } from './projects';
 
-const TABS = [['projetos', 'Projetos'], ['', 'Usuários'], ['perfis', 'Perfis e permissões'], ['empresas', 'Empresas'], ['listas', 'Situações e listas'], ['auditoria', 'Auditoria']];
+const TABS: TabItem[] = [['', 'Usuários'], ['perfis', 'Perfis e permissões'], ['empresas', 'Empresas'], ['listas', 'Situações e listas'], ['auditoria', 'Auditoria']];
 
 export function Admin() {
-  const { tab = '' } = useParams(); const { data: me } = useMe(); const admin = Boolean(me?.is_admin);
+  const { tab = '' } = useParams(); const [params] = useSearchParams(); const { data: me } = useMe();
+  if (tab === 'projetos' || (me && !me.is_admin)) return <Navigate to={`/projetos${params.size ? `?${params}` : ''}`} replace />;
   return (
     <>
-      <PageTitle title="Administração" />
-      <nav aria-label="Seções da administração" className="flex gap-1 mb-4 border-b border-line overflow-x-auto">
-        {TABS.filter(([path]) => admin || path === 'projetos').map(([path, label]) => <NavLink key={path} end to={`/administracao${path && `/${path}`}`}
-          className={({ isActive }) => `px-3 py-2 whitespace-nowrap border-b-2 ${isActive ? 'border-brand-dark text-brand-dark font-semibold' : 'border-transparent text-muted hover:text-ink'}`}>{label}</NavLink>)}
-      </nav>
-      {!admin || tab === 'projetos' ? <Projects /> : tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}
+      <PageTitle title="Administração" text="Acessos, perfis, empresas, listas do sistema e auditoria." base="/administracao" label="Seções da administração" tabs={TABS} />
+      {tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}
     </>
   );
 }
@@ -42,12 +39,10 @@ function Users() {
     .map((m) => `${projects.find((p) => p.id === m.project_id)?.code}: ${roles?.roles.find((r) => r.id === m.role_id)?.name}`).join(' · ') || 'Nenhum projeto');
   return (
     <div className="panel">
-      <div className="p-3 border-b border-line"><input className="input max-w-sm" aria-label="Filtrar usuários" placeholder="Filtrar por nome ou e-mail" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      <div className="bar"><input className="input max-w-sm" aria-label="Filtrar usuários" placeholder="Filtrar por nome ou e-mail" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <State loading={isLoading} error={error} retry={refetch} empty={!rows.length && 'Nenhum usuário corresponde ao filtro.'}>
-        <div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Usuário', 'E-mail', 'Acesso', 'Situação', ''].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
-          <tbody>{rows.map((u) => <tr key={u.id}><td className="td font-semibold">{u.full_name || 'Sem nome'}</td><td className="td">{u.email}</td><td className="td">{access(u)}</td>
-            <td className="td"><Badge color={STATUS[u.status][1]}>{STATUS[u.status][0]}</Badge></td>
-            <td className="td text-right"><Button variant={u.status === 'pending' ? 'primary' : 'secondary'} onClick={() => setOpen(u)}>{u.status === 'pending' ? 'Liberar acesso' : 'Editar acesso'}</Button></td></tr>)}</tbody></table></div>
+        <DataTable rows={rows} exportName="Usuários" cols={[{ key: 'n', label: 'Usuário', value: (u) => u.full_name || 'Sem nome', render: (u) => <strong>{u.full_name || 'Sem nome'}</strong> }, { key: 'e', label: 'E-mail', value: (u) => u.email }, { key: 'a', label: 'Acesso', value: access }, { key: 's', label: 'Situação', value: (u) => STATUS[u.status][0], render: (u) => <Badge color={STATUS[u.status][1]}>{STATUS[u.status][0]}</Badge> }, { key: 'd', label: 'Cadastro', value: (u) => u.created_at }]}
+          actions={(u) => <Button variant={u.status === 'pending' ? 'primary' : 'secondary'} onClick={() => setOpen(u)}>{u.status === 'pending' ? 'Liberar acesso' : 'Editar acesso'}</Button>} />
       </State>
       {open && data && <UserForm user={open} members={data.members.filter((m) => m.user_id === open.id)} onClose={() => setOpen(null)} />}
     </div>
@@ -133,7 +128,7 @@ function Lists() {
   const d = DOMAINS[domain];
   return (
     <div className="panel">
-      <div className="flex justify-between gap-3 p-3 border-b border-line">
+      <div className="bar justify-between">
         <select aria-label="Lista" className="input max-w-72" value={domain} onChange={(e) => setDomain(e.target.value)}>{Object.entries(DOMAINS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
         <Button variant="primary" onClick={() => setOpen('new')}><Plus size={16} />Novo item</Button></div>
       <State loading={isLoading} error={error} retry={refetch}>
@@ -197,7 +192,7 @@ function AuditLog() {
   const show = (v: unknown) => (v == null || v === '' ? 'vazio' : v === true ? 'sim' : v === false ? 'não' : Array.isArray(v) ? v.map(text).join(', ') || 'vazio' : text(v));
   return (
     <div className="panel">
-      <div className="p-3 border-b border-line"><select aria-label="Filtrar por cadastro" className="input max-w-60" value={table} onChange={(e) => { setTable(e.target.value); setPage(0); }}><option value="">Todos os cadastros</option>{Object.entries(TABLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+      <div className="bar"><select aria-label="Filtrar por cadastro" className="input max-w-60" value={table} onChange={(e) => { setTable(e.target.value); setPage(0); }}><option value="">Todos os cadastros</option>{Object.entries(TABLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
       <State loading={isLoading} error={error} retry={refetch} empty={!rows.length && 'Nenhum registro.'}>
         <div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Data e hora', 'Usuário', 'Ação', 'Cadastro', 'Registro', 'Campos alterados'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
           <tbody>{rows.map((a) => <Fragment key={a.id}><tr><td className="td whitespace-nowrap">{dateTime(a.occurred_at)}</td><td className="td">{a.user_email ?? 'Configuração do banco'}</td><td className="td"><Badge color={ACTIONS[a.action][1]}>{ACTIONS[a.action][0]}</Badge></td>

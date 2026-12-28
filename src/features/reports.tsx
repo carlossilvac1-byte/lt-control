@@ -65,7 +65,7 @@ function useRows(spec: Spec, p: Project, f: Filters): { rows: Row[]; loading: bo
   return { rows, loading: T.isLoading || X2.isLoading || q.some((x) => x.isLoading), error: q.find((x) => x.error)?.error ?? X2.error, retry: () => q.forEach((x) => x.refetch()) };
 }
 
-export const Reports = () => <><PageTitle title="Relatórios" /><WithProject>{(p) => <Page key={p.id} p={p} />}</WithProject></>;
+export const Reports = () => <><PageTitle title="Relatórios" text="Consultas prontas do projeto, com filtro e saída em Excel ou PDF." /><WithProject>{(p) => <Page key={p.id} p={p} />}</WithProject></>;
 function Page({ p }: { p: Project }) {
   const [key, setKey] = useState(SPECS[0].key); const spec = SPECS.find((s) => s.key === key)!;
   return <div className="grid lg:grid-cols-[270px_1fr] gap-4 items-start"><nav className="panel p-2" aria-label="Relatórios">{SPECS.map((s) => <button key={s.key} type="button" aria-current={s.key === key ? 'page' : undefined} onClick={() => setKey(s.key)} className={`block w-full text-left px-3 py-2 rounded ${s.key === key ? 'bg-teal-50 text-brand-dark font-semibold' : 'hover:bg-canvas'}`}>{s.title}</button>)}</nav><One key={key} p={p} spec={spec} /></div>;

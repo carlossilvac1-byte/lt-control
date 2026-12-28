@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { FileSpreadsheet, FileText } from 'lucide-react';
 import { Drop, Files, Issues, WithProject, kg } from '../components/common';
+import { DataTable } from '../components/DataTable';
 import { Badge, Button, Drawer, Field, FormError, Modal, State, useFeedback } from '../components/ui';
 import type { ConstructionList, PackagingMatrix } from '../importers/types';
 import { useCompanies, useSave } from '../lib/api';
 import { message } from '../lib/errors';
-import { dateTime, num, parseDecimal, qty } from '../lib/format';
+import { num, parseDecimal, qty } from '../lib/format';
 import { openFile, rpc, upload, useDetail, useEngineering, useTowers, type Revision, type TowerType } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
@@ -23,7 +24,7 @@ function Lists({ p }: { p: Project }) {
   const { notify } = useFeedback();
   const [file, setFile] = useState<{ file: File; bytes: Uint8Array; list: ConstructionList } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState<Revision | null>(null);
+  const [open, setOpen] = useState<Revision | null>(null); const change = (r: Revision) => (r.sequence === 1 ? 'Primeira importação' : [qty(r.summary.added ?? 0, 'nova', 'novas'), qty(r.summary.changed ?? 0, 'alterada', 'alteradas'), qty(r.summary.removed ?? 0, 'retirada', 'retiradas')].join(', '));
   async function read(f: File) {
     setBusy(true);
     try {
@@ -37,11 +38,8 @@ function Lists({ p }: { p: Project }) {
     <>
       {can('engineering.import', p.id) && <div className="mb-4"><Drop accept=".xlsx,.xlsm" busy={busy} onFile={read}><FileSpreadsheet className="mx-auto mb-2 text-brand-dark" /><strong>{busy ? 'Lendo a planilha' : 'Arraste a lista de construção ou clique para escolher'}</strong><br /><span className="text-muted">Excel .xlsx ou .xlsm. Nada é gravado antes da sua confirmação.</span></Drop></div>}
       <div className="panel"><State loading={isLoading} error={error} retry={refetch} empty={data && !data.revisions.length && 'Nenhuma lista importada.'}>
-        <div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Lote', 'Revisão', 'Documento', 'Situação', 'Torres', 'Mudanças', 'Confirmada', 'Arquivo'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{data?.revisions.map((r) => {
-          const s = r.summary, n = (s.added ?? 0) + (s.changed ?? 0) + (s.unchanged ?? 0);
-          return <tr key={r.id}><td className="td">{p.lots.find((l) => l.id === r.lot_id)?.code}</td><td className="td font-semibold">{r.revision}</td><td className="td">{r.document}</td><td className="td"><Badge color={REV[r.status][1]}>{REV[r.status][0]}</Badge></td><td className="td">{num(n)}</td>
-            <td className="td">{r.sequence === 1 ? 'Primeira importação' : <button type="button" className="font-semibold text-brand-dark text-left" onClick={() => setOpen(r)}>{[qty(s.added ?? 0, 'nova', 'novas'), qty(s.changed ?? 0, 'alterada', 'alteradas'), qty(s.removed ?? 0, 'retirada', 'retiradas')].join(', ')}</button>}</td><td className="td">{dateTime(r.at)}<br /><span className="text-muted">{r.by}</span></td>
-            <td className="td"><Files files={[{ name: r.file, path: r.path }]} /></td></tr>; })}</tbody></table></div></State></div>
+        <DataTable rows={data?.revisions ?? []} exportName={`${p.code} revisões da lista`} cols={[{ key: 'l', label: 'Lote', value: (r) => p.lots.find((l) => l.id === r.lot_id)?.code }, { key: 'r', label: 'Revisão', value: (r) => r.revision, render: (r) => <strong>{r.revision}</strong> }, { key: 'd', label: 'Documento', value: (r) => r.document }, { key: 's', label: 'Situação', value: (r) => REV[r.status][0], render: (r) => <Badge color={REV[r.status][1]}>{REV[r.status][0]}</Badge> }, { key: 'n', label: 'Torres', num: true, value: (r) => (r.summary.added ?? 0) + (r.summary.changed ?? 0) + (r.summary.unchanged ?? 0) },
+          { key: 'm', label: 'Mudanças', value: change, render: (r) => (r.sequence === 1 ? change(r) : <button type="button" className="font-semibold text-brand-dark text-left" onClick={() => setOpen(r)}>{change(r)}</button>) }, { key: 'at', label: 'Confirmada em', value: (r) => r.at }, { key: 'by', label: 'Por', value: (r) => r.by }, { key: 'f', label: 'Arquivo', value: (r) => r.file, render: (r) => <Files files={[{ name: r.file, path: r.path }]} /> }]} /></State></div>
       {file && <ListReview p={p} source={file} current={data?.revisions ?? []} onClose={() => setFile(null)} />}
       {open && <Changes r={open} onClose={() => setOpen(null)} />}
     </>

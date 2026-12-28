@@ -7,7 +7,7 @@ import { supabase } from './supabase';
 import { rpc, type Shipment, type Volume } from './ops';
 import type { Color } from './types';
 
-export type Entry = { id: string; kind: Kind | 'other'; received_on: string; invoice: string; romaneio: string; supplier: string | null; volume: string | null; description: string; type: string | null; group: string | null; info: Record<string, string>; code: string; quantity: number; unit: string; unit_weight: number | null; weight: number | null; shipped: number; balance: number; divergent: boolean };
+export type Entry = { id: string; kind: Kind | 'other'; received_on: string; invoice: string; number: number | null; romaneio: string; supplier: string | null; volume: string | null; description: string; type: string | null; group: string | null; info: Record<string, string>; code: string; quantity: number; unit: string; unit_weight: number | null; weight: number | null; shipped: number; balance: number; divergent: boolean };
 export type StockItem = { key: string; kind: Kind; description: string; type: string | null; category: string | null; code: string | null; unit: string; reel: string | null; free: number; unit_weight: number | null; since: string; sap: string | null };
 export type StubPosition = { id: string; type: string; position: string; main: boolean; per_stub: number; stubs_per_tower: number; site: string; towers: number; needed: number; received: number; shipped: number; mountable: number };
 export type Stubs = { positions: StubPosition[]; types: { type: string; towers: number; needed: number | null; stubs: number | null; ready: number | null }[]; loose: { type: string; position: string; received: number }[] };

@@ -20,7 +20,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(s);
       if (event === 'PASSWORD_RECOVERY') setRecovering(true);
       // Nada do usuário anterior pode permanecer na tela em um computador compartilhado.
-      if (event === 'SIGNED_OUT') { setRecovering(false); qc.clear(); }
+      if (event === 'SIGNED_OUT') { setRecovering(false); qc.clear(); try { Object.keys(sessionStorage).filter((k) => k.startsWith('lt-control:')).forEach((k) => sessionStorage.removeItem(k)); } catch { /* sem armazenamento */ } }
     });
     return () => data.subscription.unsubscribe();
   }, [qc]);

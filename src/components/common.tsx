@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Paperclip } from 'lucide-react';
 import { message } from '../lib/errors';
 import { openFile, type FileRef } from '../lib/ops';
@@ -7,15 +7,11 @@ import { useCurrentProject, useMe } from '../lib/session';
 import type { Project } from '../lib/types';
 import { State, useFeedback } from './ui';
 
-export const Tabs = ({ base, items }: { base: string; items: [string, string][] }) => (
-  <nav aria-label="Seções" className="flex gap-1 mb-4 border-b border-line overflow-x-auto">{items.map(([path, label]) => <NavLink key={path} end to={`${base}${path && `/${path}`}`}
-    className={({ isActive }) => `px-3 py-2 whitespace-nowrap border-b-2 ${isActive ? 'border-brand-dark text-brand-dark font-semibold' : 'border-transparent text-muted hover:text-ink'}`}>{label}</NavLink>)}</nav>
-);
 /** Telas de operação dependem de um projeto aberto. */
 export function WithProject({ children }: { children: (p: Project) => ReactNode }) {
   const { project, loading, error } = useCurrentProject();
   const { data: me } = useMe();
-  if (!project) return <div className="panel m-4 lg:m-6"><State loading={loading} error={error} empty={me?.is_admin ? <><p className="mb-3">Nenhum projeto cadastrado.</p><Link to="/administracao/projetos?novo=1" className="font-semibold text-brand-dark">Cadastrar o primeiro projeto</Link></> : 'Você ainda não está vinculado a nenhum projeto. Peça ao administrador para definir o seu perfil.'} /></div>;
+  if (!project) return <div className="panel m-4 lg:m-6"><State loading={loading} error={error} empty={me?.is_admin ? <><p className="mb-3">Nenhum projeto cadastrado.</p><Link to="/projetos?novo=1" className="font-semibold text-brand-dark">Cadastrar o primeiro projeto</Link></> : 'Você ainda não está vinculado a nenhum projeto. Peça ao administrador para definir o seu perfil.'} /></div>;
   return children(project);
 }
 export function Files({ files }: { files: FileRef[] | null }) {
@@ -45,3 +41,5 @@ export const ton = (v: number) => `${(v / 1000).toLocaleString('pt-BR', { maximu
 export const shortVolume = (label: string) => label.replace(/^EMB \S+ \((.*)\) \(VOL\.(\d+\/\d+)\)$/, '$1 · vol. $2');
 export const STATE: Record<string, [string, 'slate' | 'teal' | 'blue' | 'amber' | 'red' | 'green' | 'violet']> = { received: ['Recebido', 'amber'], stored: ['Armazenado', 'teal'], picked: ['Separado', 'blue'], shipped: ['Em trânsito', 'violet'], delivered: ['No canteiro', 'green'], consumed: ['Consumido', 'slate'], returned: ['Devolvido', 'amber'], written_off: ['Baixado', 'slate'] };
 export const KIND: Record<string, string> = { cable: 'Cabos', insulator: 'Isoladores', fastener: 'Fixadores', steel: 'Ferragem', stub: 'Stubs' };
+/** Número do documento de recebimento, como aparece em toda a operação. */
+export const receiptNo = (n: number | null | undefined) => (n ? `REC-${String(n).padStart(4, '0')}` : '');

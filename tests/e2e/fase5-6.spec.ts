@@ -34,7 +34,7 @@ test('fuso errado é percebido pelo relevo e corrigido com um clique', async ({ 
 
 test('telas de situação não caem quando as listas chegam por último', async ({ page }) => {
   await page.route(/config_options/, async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
-  for (const u of ['ambiente', 'composicao/quadro', 'montagem', 'composicao', 'dashboard', '', 'expedicao', 'operacao', 'relatorios', 'estoque']) { await page.goto('/#/' + u); await page.reload(); await page.waitForTimeout(1100); await expect(page.getByText('Esta tela encontrou um erro.')).toHaveCount(0); }
+  for (const u of ['ambiente', 'composicao/quadro', 'montagem', 'composicao', 'dashboard', '', 'saida', 'expedicao', 'operacao', 'relatorios', 'estoque']) { await page.goto('/#/' + u); await page.reload(); await page.waitForTimeout(1100); await expect(page.getByText('Esta tela encontrou um erro.')).toHaveCount(0); }
 });
 
 test('linha do tempo 4D percorre só os registros reais, na mesma tela', async ({ page }) => {
@@ -56,7 +56,7 @@ test('ambiente único: cores seguem os lançamentos, a torre abre ao lado e segu
 
 test('pesquisa rápida acha torre e material; endereços antigos continuam valendo', async ({ page }) => {
   await page.keyboard.press('Control+k'); await page.getByLabel('Pesquisar torre, material').fill('1/2'); await page.getByRole('button', { name: /^Torre 1\/2/ }).click(); await expect(page.getByRole('complementary', { name: 'Torre 1/2' })).toBeVisible();
-  await page.goto('/#/projetos/matrizes'); await expect(page).toHaveURL(/composicao\/matrizes/); await page.goto('/#/operacao/stubs'); await expect(page).toHaveURL(/recebimento\/stubs/); await page.goto('/#/estoque/volumes?q=sem-dono-1'); await expect(page.getByRole('button', { name: 'SEM-DONO-1' })).toBeVisible();
+  await page.goto('/#/composicao/matrizes'); await expect(page).toHaveURL(/projetos\/matrizes/); await page.goto('/#/administracao/projetos'); await expect(page).toHaveURL(/#\/projetos/); await page.goto('/#/operacao/stubs'); await expect(page).toHaveURL(/recebimento\/stubs/); await page.goto('/#/estoque/volumes?q=sem-dono-1'); await expect(page.getByRole('button', { name: 'SEM-DONO-1' })).toBeVisible();
   await page.goto('/#/estoque'); await page.getByRole('row', { name: /TORRE BASICA - XA1.*vol\. 1/ }).click(); await expect(page.getByRole('dialog').getByRole('row').nth(1)).toBeVisible(); await page.waitForTimeout(300); await shot(page, '58-material');
 });
 

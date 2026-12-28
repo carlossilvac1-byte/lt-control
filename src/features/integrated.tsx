@@ -40,7 +40,7 @@ function Page({ p }: { p: Project }) {
   const mine = R.data?.find((x) => x.epsg === p.crs_epsg), best = R.data?.[0]; const wrong = mine && best && mine.error > 30 && best.error < 15 && zoneOf(best.epsg) !== zoneOf(p.crs_epsg!) ? best : null; const reset = () => { setPart(-1); setOpen(null); setQ(''); };
   if (tab) return <Navigate to={{ pathname: tab === 'grade' ? '/composicao/quadro' : '/ambiente', search: tab === 'grade' ? '' : params.toString() }} replace />;
   if (T.isLoading || L.isLoading || T.error || L.error) return <State loading={!T.error && !L.error} error={T.error ?? L.error} retry={() => { T.refetch(); L.refetch(); }} />;
-  if (!towers.length) return <div className="panel m-6 p-6 max-w-2xl"><h1 className="text-lg font-semibold mb-2">Ambiente Integrado</h1><p>A linha aparece aqui assim que a lista de construção for importada em <Link className="font-semibold text-brand-dark" to="/composicao/lista">Composição de Torres</Link>.</p></div>;
+  if (!towers.length) return <div className="panel m-6 p-6 max-w-2xl"><h1 className="text-lg font-semibold mb-2">Ambiente Integrado</h1><p>A linha aparece aqui assim que a lista de construção for importada em <Link className="font-semibold text-brand-dark" to="/projetos/lista">Projetos e Engenharia</Link>.</p></div>;
   const view = { towers, geo: G.data ?? [], line: L.data!, sit, hidden, text, open, range: chosen ? [...chosen] : null, onPick: setOpen, onReset: reset };
   return <div className="h-[calc(100dvh-56px)] min-h-[460px] flex flex-col"><h1 className="sr-only">Ambiente Integrado</h1>
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 bg-white border-b border-line">

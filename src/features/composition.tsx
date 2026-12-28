@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { DataTable, type Col } from '../components/DataTable';
-import { Tabs, WithProject, kg, shortVolume, ton } from '../components/common';
+import { WithProject, kg, shortVolume, ton } from '../components/common';
 import { Badge, Button, Drawer, Field, FormError, PageTitle, State, useFeedback } from '../components/ui';
 import { useSave } from '../lib/api';
 import { message } from '../lib/errors';
@@ -13,13 +13,14 @@ import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
 import { SHAPE_FIELDS, type Shape } from '../three/tower';
 import { Board } from './board';
-import { ConstructionLists, Matrices, calcText } from './engineering';
+import { calcText } from './engineering';
 import { TowerStatus } from './mountable';
 
 export function Composition() {
-  const { tab = '' } = useParams();
-  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Status por torre'], ['quadro', 'Quadro da linha'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />
-    <WithProject>{(p) => tab === 'quadro' ? <Board key={p.id} p={p} /> : tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={p.id} p={p} />}</WithProject></>;
+  const { tab = '' } = useParams(); const [params] = useSearchParams();
+  if (tab === 'lista' || tab === 'matrizes') return <Navigate to={`/projetos/${tab}`} replace />;
+  return <><PageTitle title="Composição de Torres" text="O que cada torre precisa, o que já existe para ela e o que ainda falta." base="/composicao" tabs={[['', 'Status por torre'], ['quadro', 'Quadro da linha'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo']]} />
+    <WithProject>{(p) => tab === 'quadro' ? <Board key={p.id} p={p} /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={`${p.id}${params.get('filtro') ?? ''}`} p={p} />}</WithProject></>;
 }
 
 const FILTERS: Record<string, [string, (t: Tower, r?: Line) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.by.get(t.id)?.apt)], faltam: ['Não dá montagem', (t, r) => !r?.by.get(t.id)?.apt], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
@@ -45,7 +46,7 @@ function Volumes({ p }: { p: Project }) {
   const [open, setOpen] = useState<Volume | null>(null);
   const cols = useMemo(volumeCols, []);
   const rows = (data ?? []).filter((v) => (!type || v.type === type) && (!miss || v.received < v.needed) && plain(v.label).includes(plain(q.trim())));
-  return <div className="panel"><div className="flex flex-wrap gap-3 p-3 border-b border-line items-center"><input className="input max-w-72" aria-label="Filtrar volumes" placeholder="Extensão, perna, volume" value={q} onChange={(e) => setQ(e.target.value)} />
+  return <div className="panel"><div className="bar"><input className="input max-w-72" aria-label="Filtrar volumes" placeholder="Extensão, perna, volume" value={q} onChange={(e) => setQ(e.target.value)} />
     <select className="input max-w-44" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{[...new Set((data ?? []).map((v) => v.type))].map((t) => <option key={t}>{t}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={miss} onChange={(e) => setMiss(e.target.checked)} />Só o que falta receber</label></div>
     <State loading={isLoading} error={error} retry={refetch} empty={data && !data.length && 'Aprove ao menos uma matriz de embalagem para ver os volumes.'}><DataTable rows={rows} cols={cols} onRow={setOpen} exportName={`${p.code} volumes`} footer={`${num(rows.reduce((a, v) => a + v.needed, 0))} necessários · ${num(rows.reduce((a, v) => a + v.received, 0))} recebidos · ${ton(rows.reduce((a, v) => a + Math.max(0, v.needed - v.received) * v.weight, 0))} a receber`} /></State>
     {open && <VolumeItems v={open} onClose={() => setOpen(null)} />}</div>;
@@ -61,12 +62,10 @@ const SOURCE: Record<string, string> = { always: 'Toda torre', extension_m: 'Ext
 function Rules({ p }: { p: Project }) {
   const { data, isLoading, error, refetch } = useEngineering(p.id);
   const [open, setOpen] = useState<string | null>(null);
-  const t = data?.types.find((x) => x.id === open);
+  const t = data?.types.find((x) => x.id === open); const rule = (x: TowerType): [string, 'amber' | 'green' | 'slate'] => (x.family === 'guyed' && x.mast_base == null ? ['Falta altura do mastro', 'amber'] : x.rules?.some((r) => !r.approved) ? ['Aguardando aprovação', 'amber'] : x.rules?.length ? ['Aprovadas', 'green'] : ['', 'slate']);
   return <><p className="text-muted mb-3">A regra liga cada medida da lista de construção aos volumes da matriz. O sistema sugere quando tipo e medida coincidem. O cálculo só usa regra aprovada.</p>
-    <div className="panel"><State loading={isLoading} error={error} retry={refetch} empty={data && !data.types.length && 'Os tipos aparecem ao importar a lista de construção ou uma matriz.'}><div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Tipo', 'Família', 'Torres', 'Calculadas', 'Matriz', 'Regras', ''].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{data?.types.map((x) => {
-      const wait = x.rules?.filter((r) => !r.approved).length ?? 0, mx = x.matrices?.find((q) => q.status === 'effective');
-      const mast = x.family === 'guyed' && x.mast_base == null;
-      return <tr key={x.id}><td className="td font-semibold">{x.code}</td><td className="td">{FAMILY[x.family]}</td><td className="td">{num(x.towers)}</td><td className="td">{num(x.calculated)}</td><td className="td">{mx ? <Badge color="green">{mx.revision}</Badge> : <Badge color="red">Falta</Badge>}</td><td className="td">{mast ? <Badge color="amber">Falta altura do mastro</Badge> : wait ? <Badge color="amber">Aguardando aprovação</Badge> : x.rules?.length ? <Badge color="green">Aprovadas</Badge> : ''}</td><td className="td text-right"><Button variant={wait || mast ? 'primary' : 'secondary'} onClick={() => setOpen(x.id)}>{wait || mast ? 'Revisar regras' : 'Ver regras'}</Button></td></tr>; })}</tbody></table></div></State></div>
+    <div className="panel"><State loading={isLoading} error={error} retry={refetch} empty={data && !data.types.length && 'Os tipos aparecem ao importar a lista de construção ou uma matriz.'}><DataTable rows={data?.types ?? []} exportName={`${p.code} regras por tipo`} cols={[{ key: 'c', label: 'Tipo', value: (x) => x.code, render: (x) => <strong>{x.code}</strong> }, { key: 'f', label: 'Família', value: (x) => FAMILY[x.family] }, { key: 'n', label: 'Torres', num: true, value: (x) => x.towers }, { key: 'k', label: 'Calculadas', num: true, value: (x) => x.calculated }, { key: 'm', label: 'Matriz', value: (x) => x.matrices?.find((q) => q.status === 'effective')?.revision ?? 'Falta', render: (x) => { const m = x.matrices?.find((q) => q.status === 'effective'); return m ? <Badge color="green">{m.revision}</Badge> : <Badge color="red">Falta</Badge>; } }, { key: 'r', label: 'Regras', value: (x) => rule(x)[0], render: (x) => { const [l, c] = rule(x); return l && <Badge color={c}>{l}</Badge>; } }]}
+      actions={(x) => { const go = rule(x)[1] === 'amber'; return <Button variant={go ? 'primary' : 'secondary'} onClick={() => setOpen(x.id)}>{go ? 'Revisar regras' : 'Ver regras'}</Button>; }} /></State></div>
     {t && <TypeRules key={t.id} t={t} p={p} onClose={() => setOpen(null)} />}</>;
 }
 /** Larguras do tipo, tiradas do desenho da fábrica. Só mudam o desenho 3D, nunca o cálculo. */

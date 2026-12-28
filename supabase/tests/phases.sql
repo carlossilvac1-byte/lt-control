@@ -221,6 +221,22 @@ select public.register_entries(pg_temp.lan(:'p1','C3',v)) from (select jsonb_bui
 select t.ok('estaiada completa fica apta', t.sit(:'p1','2/1') @> '{"s":"apt"}');
 select public.record_assembly(jsonb_build_object('tower_id',:'t21','version',1,'status_id',(select id from public.config_options where code='in_progress'),'progress',5,'started_on',current_date,'reference_date',current_date));
 select t.ok('torre apta começa sem liberação manual, com o material reservado e o registro', t.sit(:'p1','2/1') @> '{"s":"assembly"}' and (select bool_and((x->>'alloc')::int=0 and (x->>'missing')::int=0) from jsonb_array_elements(public.tower_materials(:'t21')->'volumes') x) and public.tower_sheet(:'t21')->'assembly'->>'release_note' like 'Liberação automática%' and t.coerente(:'p1'));
+-- recebimento como documento único
+create temp table doc (k text, v jsonb); select id tr from public.companies limit 1 \gset
+create function pg_temp.doc(p uuid, i uuid, nf text, l jsonb, m jsonb default '{}') returns jsonb language sql as $$ select jsonb_build_object('id',i,'project_id',p,'received_on',current_date-1,'delivered_on',current_date-1,'invoice',nf,'supplier','Fab Doc','plate','doc1a23','notes','obs','lines',l) || m $$;
+select gen_random_uuid() d1 \gset
+select max(number) last_number from public.inventory_receipts where project_id=:'p1' \gset
+insert into doc values ('a', public.register_document(pg_temp.doc(:'p1',:'d1','DOC1',jsonb_build_array(jsonb_build_object('kind','steel','volume_id',:'vp','type','AA','quantity',2),jsonb_build_object('kind','fastener','description','PARAF DOC','quantity',50,'unit_weight',0.1),jsonb_build_object('kind','steel','volume_id',:'vb1','quantity',1)))));
+select t.ok('documento com duas categorias gera um só recebimento numerado, com transporte', (select v @> '{"lines":3,"labels":4,"joined":false}' and (v->>'number')::int = :last_number + 1 from doc where k='a') and (select count(*)=1 from public.inventory_receipts where project_id=:'p1' and invoice_number='DOC1' and vehicle_plate='DOC1A23' and delivered_on=current_date-1) and (select count(*)=4 from public.volume_labels where receipt_id=:'d1'));
+select t.ok('reenviar o mesmo documento não duplica', public.register_document(pg_temp.doc(:'p1',:'d1','DOC1','[{}]')) @> '{"repeated":true}');
+select t.falha('item incompatível impede o documento inteiro', format($$select public.register_document(pg_temp.doc('%s',gen_random_uuid(),'DOC2',jsonb_build_array(jsonb_build_object('kind','fastener','description','PARAF DOC','quantity',50),jsonb_build_object('kind','steel','volume_id','%s','type','AA','quantity',1))))$$,:'p1',:'ve'), 'Material incompatível');
+select t.ok('nada do documento recusado ficou gravado', not exists (select 1 from public.inventory_receipts where project_id=:'p1' and invoice_number='DOC2'));
+insert into doc values ('b', public.register_document(pg_temp.doc(:'p1',gen_random_uuid(),'DOC1','[{"kind":"fastener","description":"PORCA DOC","quantity":9}]')));
+select t.ok('mesma NF continua no mesmo recebimento', (select v @> '{"joined":true}' and v->>'id'=:'d1' from doc where k='b'));
+select t.falha('documento igual na mesma NF pede confirmação', format($$select public.register_document(pg_temp.doc('%s',gen_random_uuid(),'DOC1',jsonb_build_array(jsonb_build_object('kind','steel','volume_id','%s','type','AA','quantity',2))))$$,:'p1',:'vp'), 'Já existe um lançamento igual');
+select public.update_receipt(:'d1', jsonb_build_object('plate','xyz9z99','delivered_on',current_date-2,'notes','corrigido','carrier_id',:'tr'));
+select t.ok('edição muda só dados complementares e aparece na lista', (select x @> '{"plate":"XYZ9Z99","notes":"corrigido","invoice":"DOC1"}' and (x->>'number')::int = :last_number + 1 from jsonb_array_elements(public.receipts_overview(:'p1')) x where x->>'id'=:'d1') and exists (select 1 from jsonb_array_elements(public.entries_overview(:'p1')) x where x->>'description'='PORCA DOC' and (x->>'number')::int = :last_number + 1));
+select t.falha('data de entrega futura é recusada', format($$select public.update_receipt('%s', jsonb_build_object('delivered_on',current_date+3))$$,:'d1'), 'futura');
 select t.falha('ninguém grava aptidão pela tela', $$update public.tower_aptitude set apt=true where true$$, 'permission denied');
 reset role;
 select t.como('eng@t'); set role authenticated;
@@ -228,6 +244,8 @@ select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p
 select t.ok('outro projeto: 3D, 4D e relatórios vazios', public.line_geometry(:'p1') is null and public.timeline(:'p1') is null and public.labels_report(:'p1',false) is null and public.movements_report(:'p1',null,null) is null and public.missing_items(:'p1') is null and public.assembly_report(:'p1') is null);
 select t.ok('outro projeto: lançamentos, saldo e stubs vazios', public.entries_overview(:'p1') is null and public.stock_items(:'p1') is null and public.stubs_overview(:'p1') is null and public.entry_keys(:'p1') is null and not exists (select 1 from public.stub_items) and not exists (select 1 from public.item_codes));
 select t.ok('outro projeto: aptidão, estoque e materiais vazios', public.line_status(:'p1') is null and public.stock_summary(:'p1') is null and public.tower_materials(:'t11') is null and not exists (select 1 from public.tower_aptitude));
+select t.falha('outro projeto: não grava documento', format($$select public.register_document(jsonb_build_object('id',gen_random_uuid(),'project_id','%s'))$$,:'p1'), 'não permite');
+select t.falha('outro projeto: não edita recebimento', format($$select public.update_receipt('%s','{}')$$,:'d1'), 'não permite');
 select t.falha('outro projeto: não emite romaneio', format($$select public.issue_romaneio('%s')$$,:'s10'), 'não permite');
 select t.falha('outro projeto: não programa montagem', format($$select public.set_tower_plans('%s','[]')$$,:'p1'), 'não permite');
 select t.ok('outro projeto: romaneios e previsões vazios', not exists (select 1 from public.shipment_documents) and not exists (select 1 from public.tower_plans));

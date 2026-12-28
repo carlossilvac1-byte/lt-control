@@ -68,3 +68,7 @@ Execute `supabase/migrations/20261229100000_mapa_montagem.sql` uma vez no *SQL E
 - **Regra:** percorre as torres na ordem da linha. A torre que fecha consome o saldo; a que não fecha não consome e mostra o que falta (TB, PINO, EXT, P). O pino entra na conta das estaiadas quando a posição está cadastrada em stubs.
 - **Status por torre:** tabela com o necessário por medida, a resposta "Montagem?" e exportação.
 - **Matriz nova:** *Confirmar matriz* aprova matriz e regras em um passo, para quem tem a permissão. Nas estaiadas, confirme a altura do mastro sem extensão. As linhas da planilha que esperavam essa matriz entram no estoque sozinhas.
+
+## Atualização: documento de recebimento
+
+Execute `supabase/migrations/20270101100000_documento_recebimento.sql` uma vez no *SQL Editor*, antes de publicar a interface nova. Os recebimentos existentes ganham número pela ordem de registro; nenhum outro dado muda.

@@ -66,3 +66,12 @@ Torre apta está liberada: ao apontar o início da montagem, o sistema reserva o
 ## 9. Ambiente 3D único
 
 Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres nas coordenadas UTM convertidas pelo sistema de referência do projeto. O sistema compara as cotas da lista com o relevo e avisa quando o fuso está errado; o datum continua vindo da engenharia. Sem sistema de referência, a linha aparece em escala, sem serviço externo.
+
+## 10. Padrão visual e de uso
+
+- **Três áreas:** menu lateral recolhível, barra superior (projeto, contrato e lote, pesquisa, notificações, configurações e usuário) e área de trabalho em toda a largura.
+- **Componentes comuns:** `PageTitle`, `Facts`, `Section`, `Document` e `Total` em `src/components/ui.tsx`; `DataTable` em `src/components/DataTable.tsx`. Tela nova usa esses componentes, sem estilo próprio.
+- **Tabelas:** cabeçalho fixo, ordenação, filtro por coluna, seleção, páginas, Excel, PDF e ações por linha. A exportação leva as linhas selecionadas ou, sem seleção, as filtradas.
+- **Recebimento:** um documento por nota fiscal, com número sequencial por projeto, itens de várias categorias, colagem do Excel e anexos. Grava tudo ou nada em `register_document`.
+- **Edição controlada:** depois de salvo, `update_receipt` só altera transportadora, placa, data da entrega, pedido e observações. Quantidade errada se corrige por ajuste auditado.
+- **Saída e Expedição:** a mesma ordem vista em duas etapas. Saída cuida de solicitação, separação e romaneio; Expedição, de carregamento, transporte e entrega.

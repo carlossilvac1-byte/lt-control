@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
+import { DataTable } from '../components/DataTable';
 import { Badge, Button, Field, FormError, Modal, State, useFeedback } from '../components/ui';
 import { run, useCompanies, useSave } from '../lib/api';
 import { cnpj, plain } from '../lib/format';
@@ -38,12 +39,10 @@ export function Companies() {
   const rows = (data ?? []).filter((c) => plain(`${c.name} ${c.tax_id ?? ''} ${cnpj(c.tax_id)}`).includes(plain(q.trim())));
   return (
     <div className="panel">
-      <div className="flex justify-between gap-3 p-3 border-b border-line"><input className="input max-w-sm" aria-label="Filtrar empresas" placeholder="Filtrar por nome ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="bar justify-between"><input className="input max-w-sm" aria-label="Filtrar empresas" placeholder="Filtrar por nome ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} />
         <Button variant="primary" onClick={() => setOpen('new')}><Plus size={16} />Nova empresa</Button></div>
       <State loading={isLoading} error={error} retry={refetch} empty={!rows.length && (data?.length ? 'Nenhuma empresa corresponde ao filtro.' : 'Nenhuma empresa cadastrada.')}>
-        <div className="overflow-x-auto"><table className="w-full"><thead><tr>{['Empresa', 'CNPJ', 'Atua como', 'Situação'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
-          <tbody>{rows.map((c) => <tr key={c.id} className="hover:bg-canvas cursor-pointer" onClick={() => setOpen(c)}><td className="td"><button type="button" className="font-semibold text-brand-dark text-left">{c.name}</button></td>
-            <td className="td whitespace-nowrap">{cnpj(c.tax_id)}</td><td className="td">{c.kinds.map((k) => KINDS[k]).join(', ')}</td><td className="td"><Badge color={c.is_active ? 'green' : 'slate'}>{c.is_active ? 'Ativa' : 'Inativa'}</Badge></td></tr>)}</tbody></table></div>
+        <DataTable rows={rows} exportName="Empresas" onRow={setOpen} cols={[{ key: 'n', label: 'Empresa', value: (c) => c.name }, { key: 't', label: 'CNPJ', value: (c) => cnpj(c.tax_id) }, { key: 'k', label: 'Atua como', value: (c) => c.kinds.map((k) => KINDS[k]).join(', ') }, { key: 's', label: 'Situação', value: (c) => (c.is_active ? 'Ativa' : 'Inativa'), render: (c) => <Badge color={c.is_active ? 'green' : 'slate'}>{c.is_active ? 'Ativa' : 'Inativa'}</Badge> }]} />
       </State>
       {open && <CompanyForm company={open === 'new' ? undefined : open} onClose={() => setOpen(null)} />}
     </div>
