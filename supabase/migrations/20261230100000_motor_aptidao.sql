@@ -105,6 +105,7 @@ end $$;
 
 -- Qualquer gravação que mexa em volumes, reservas, composição, montagem ou pinos marca o projeto. O cálculo roda uma vez, no fim da mesma transação.
 create table private.aptitude_queue (project_id uuid not null, xid xid8 not null default pg_current_xact_id(), primary key (project_id, xid));
+alter table private.aptitude_queue enable row level security;
 create function private.run_aptitude() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   delete from private.aptitude_queue where project_id = new.project_id and xid = new.xid;
