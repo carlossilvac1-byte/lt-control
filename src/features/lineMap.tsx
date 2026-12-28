@@ -13,7 +13,7 @@ export default function LineMap({ towers, crs, base, onPick, focus, range }: { t
   const placed = towers.filter((t) => t.x != null && t.y != null); const key = placed.map((t) => t.id).join();
   const toLL = converter(crs); const ll = (t: Point): L.LatLngTuple => (toLL ? toLL(t.x!, t.y!) : [t.y!, t.x!]);
   useEffect(() => {
-    const m = L.map(el.current!, { crs: crs ? L.CRS.EPSG3857 : L.CRS.Simple, preferCanvas: true, minZoom: crs ? 4 : -12, maxZoom: crs ? 18 : 2, zoomSnap: 0.5, zoomControl: false }); map.current = m; L.control.zoom({ position: 'bottomright', zoomInTitle: 'Aproximar', zoomOutTitle: 'Afastar' }).addTo(m); const pad: L.FitBoundsOptions = { paddingTopLeft: [el.current!.clientWidth > 640 ? 270 : 24, 24], paddingBottomRight: [24, 24] }; padding.current = pad; marks.current.clear();
+    const m = L.map(el.current!, { crs: crs ? L.CRS.EPSG3857 : L.CRS.Simple, preferCanvas: true, minZoom: crs ? 4 : -12, maxZoom: crs ? 18 : 2, zoomSnap: 0.5, zoomControl: false }); map.current = m; L.control.zoom({ position: 'bottomright', zoomInTitle: 'Aproximar', zoomOutTitle: 'Afastar' }).addTo(m); const pad: L.FitBoundsOptions = { paddingTopLeft: innerWidth >= 640 ? [270, 24] : [24, 140], paddingBottomRight: [24, 24] }; padding.current = pad; marks.current.clear();
     m.attributionControl.setPrefix(false); L.control.scale({ imperial: false }).addTo(m);
     const numbers = L.layerGroup();
     for (const lot of new Set(placed.map((t) => t.lot))) L.polyline(placed.filter((t) => t.lot === lot).map(ll), { color: '#475569', weight: 1.5, interactive: false }).addTo(m);

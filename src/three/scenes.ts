@@ -27,7 +27,7 @@ const dot = () => { const c = document.createElement('canvas'); c.width = c.heig
  * De longe, cada torre é um marcador na cor da situação. De perto, entra o modelo com as medidas dela, e só das torres próximas.
  */
 export function lineScene(el: HTMLElement, cb: { pick: (id: string) => void; hover: (id: string | null, x: number, y: number) => void }) {
-  const v = new Viewer(el, true); v.inset = () => (el.clientWidth > 640 ? 262 : 0); v.controls.zoomToCursor = true; v.controls.maxDistance = 9e5; v.controls.minDistance = 25;
+  const v = new Viewer(el, true); v.inset = () => (innerWidth >= 640 && el.clientWidth > 480 ? 262 : 0); v.controls.zoomToCursor = true; v.controls.maxDistance = 9e5; v.controls.minDistance = 25;
   let items: LineItem[] = [], at: THREE.Vector3[] = [], top: THREE.Vector3[] = []; let pins: THREE.Points | null = null, pinned: number[] = []; let index = new Map<string, number>();
   const near = new Map<number, { g: THREE.Group; mesh: THREE.InstancedMesh | null; arms: THREE.Vector3[] | null }>(); const ground = new THREE.Group(), models = new THREE.Group(), wires = new THREE.Group(); const tex = dot(); let timer = 0;
   const drop = (g: THREE.Object3D) => { g.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); for (const x of [m.material].flat()) { (x as THREE.SpriteMaterial | undefined)?.map?.dispose(); x?.dispose(); } }); g.removeFromParent(); };
