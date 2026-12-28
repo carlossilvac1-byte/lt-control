@@ -41,6 +41,12 @@ export const SITUATION: Record<Situation, { label: string; plural: string; hex: 
 export const SITUATIONS = Object.keys(SITUATION) as Situation[];
 /** Regra única da cor. "stage" vem do apontamento de montagem; o resto, da conta de material. */
 export const situationOf = (x: { need: number; have: number; apt: boolean; out: number }, stage?: string): Situation => stage === 'done' ? 'done' : stage === 'assembly' || stage === 'in_progress' ? 'assembly' : stage === 'pending_issue' ? 'pending' : !x.need ? 'none' : x.apt ? (x.out > 0 ? 'shipped' : 'apt') : x.have > 0 ? 'partial' : 'pending';
+/** Leitura por etapa: onde a torre está no caminho do pátio até a montagem. "Programada" é a que está completa e tem data prevista. */
+export type Phase = 'lack' | 'full' | 'planned' | 'out' | 'building' | 'built' | 'unknown';
+export const PHASE: Record<Phase, { label: string; glow: string; help: string }> = {
+  lack: { label: 'Falta material', glow: '#f87171', help: 'Ainda falta algum volume da composição.' }, full: { label: 'Completa no pátio', glow: '#34d399', help: 'Todo o material disponível, sem data prevista.' }, planned: { label: 'Programada', glow: '#fbbf24', help: 'Material completo e data prevista de montagem.' }, out: { label: 'Material expedido', glow: '#38bdf8', help: 'Material completo, com saída do pátio.' },
+  building: { label: 'Em montagem', glow: '#818cf8', help: 'Montagem iniciada e apontada.' }, built: { label: 'Montagem concluída', glow: '#d8b4fe', help: 'Conclusão apontada, com data.' }, unknown: { label: 'Sem informações', glow: '#94a3b8', help: 'Falta a matriz de embalagem ou a composição da torre.' } };
+export const phaseOf = (s: Situation, planned: boolean): Phase => (s === 'apt' ? (planned ? 'planned' : 'full') : ({ partial: 'lack', pending: 'lack', shipped: 'out', assembly: 'building', done: 'built', none: 'unknown' } as const)[s]);
 export const isReady = (s?: Situation) => s === 'apt' || s === 'shipped'; export const isLacking = (s?: Situation) => s === 'partial' || s === 'pending';
 export const loadPending = async (p: string) => (await run<{ data: EntryRow }[]>(supabase.from('pending_entries').select('data').eq('project_id', p).range(0, 4999))).map((x) => x.data);
 export const usePending = (p: string) => useQuery({ queryKey: ['ops', 'pending', p], queryFn: () => loadPending(p) });

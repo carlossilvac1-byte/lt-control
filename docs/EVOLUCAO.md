@@ -91,3 +91,5 @@ Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres 
 **Cópia de segurança:** *Administração > Cópia de segurança* baixa um `.zip` com os registros do projeto e guarda data e autor. Não inclui anexos e não é automática.
 
 **Desempenho do 3D:** os pilares da linha são uma só chamada de desenho; os modelos entram só perto da câmera, no máximo 60 por vez.
+
+**Apresentação da linha:** o ambiente tem duas leituras. *Material* usa a regra de cores acima; *Etapa* (`phaseOf`) mostra falta material, completa, programada, expedida, em montagem e concluída. "Programada" é a torre completa com data prevista; como a previsão não tem histórico, no 4D ela conta como completa. O sobrevoo percorre as torres visíveis, na ordem da linha, e para ao tocar no mapa. Em *Camadas* ficam o exagero do relevo e o tamanho das torres, que só mudam o desenho.

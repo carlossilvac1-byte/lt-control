@@ -9,8 +9,9 @@ setWorkerUrl(new URL(worker, document.baseURI).href);
 export type MapItem = { t: Tower; lng: number; lat: number; z: number | null; total: number | null; shape?: Shape | null } & Look;
 /** pct: material disponível, de 0 a 1. ghost: etapas que ainda faltam, desenhadas como contorno. */
 export type Look = { color: string; hidden: boolean; rank: number; pct: number; ghost: string };
-export type Layers = { pillars: boolean; wires: boolean; names: boolean; light: boolean };
-export type MapEvents = { pick: (id: string) => void; hover: (id: string | null, x: number, y: number) => void; imagery: (ok: boolean) => void };
+export type Layers = { pillars: boolean; wires: boolean; names: boolean; light: boolean; /** Exagero do relevo, de 1 a 3. */ relief: number; /** Tamanho das torres: 0 é automático pela distância. */ size: number };
+export type TourStep = { id: string; done: number } | null;
+export type MapEvents = { pick: (id: string) => void; hover: (id: string | null, x: number, y: number) => void; imagery: (ok: boolean) => void; tour: (s: TourStep) => void };
 
 /** Fundo único: imagem de satélite sobre o relevo real, com nomes de cidades e rios. */
 const STYLE: StyleSpecification = {
@@ -44,21 +45,24 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
   // -------------------------------------------------- modelos próximos
   type Near = { g: THREE.Group; skin: string; arm: { y: number; half: number } | null; top: number; base: THREE.Vector3 };
   const scene = new THREE.Scene(), camera = new THREE.Camera(), wires = new THREE.Group(), near = new Map<number, Near>(); const sun = new THREE.DirectionalLight('#ffffff', 2.4); sun.position.set(-60, 120, 80); scene.add(new THREE.HemisphereLight('#ffffff', '#7d8a72', 2.1), sun, wires);
-  const show: Layers = { pillars: true, wires: true, names: true, light: false }; let renderer: THREE.WebGLRenderer | null = null, origin: MercatorCoordinate | null = null, unit = 1, home = -1, scale = 1, matrix: THREE.Matrix4 | null = null, gone = false, chosen: string | null = null;
+  const show: Layers = { pillars: true, wires: true, names: true, light: false, relief: 1, size: 0 }; let renderer: THREE.WebGLRenderer | null = null, origin: MercatorCoordinate | null = null, unit = 1, home = -1, scale = 1, matrix: THREE.Matrix4 | null = null, gone = false, chosen: string | null = null;
   const free = (o: THREE.Object3D) => { o.traverse((x) => { const m = x as THREE.Mesh; m.geometry?.dispose(); for (const y of [m.material].flat()) y?.dispose(); }); o.removeFromParent(); };
-  const spot = (i: number) => { const m = MercatorCoordinate.fromLngLat([items[i].lng, items[i].lat]); return new THREE.Vector3((m.x - origin!.x) / unit, map.queryTerrainElevation([items[i].lng, items[i].lat]) ?? items[i].z ?? 0, (m.y - origin!.y) / unit); };
+  const spot = (i: number) => { const m = MercatorCoordinate.fromLngLat([items[i].lng, items[i].lat]); return new THREE.Vector3((m.x - origin!.x) / unit, map.queryTerrainElevation([items[i].lng, items[i].lat]) ?? (items[i].z ?? 0) * show.relief, (m.y - origin!.y) / unit); };
   const flat = (i: number) => { const m = MercatorCoordinate.fromLngLat([items[i].lng, items[i].lat]); return new THREE.Vector2(m.x, m.y); };
   const joined = (i: number) => i > 0 && i < items.length && items[i].t.lot === items[i - 1].t.lot;
   const heading = (i: number) => { const a = flat(joined(i) ? i - 1 : i), b = flat(joined(i + 1) ? i + 1 : i); return Math.atan2(b.x - a.x, b.y - a.y); };
   // -------------------------------------------------- pilares de disponibilidade: uma chamada de desenho para a linha inteira
   const mid = MercatorCoordinate.fromLngLat(items.length ? bounds.getCenter() : [0, 0]), midUnit = mid.meterInMercatorCoordinateUnits(); const spots = items.map((x) => { const m = MercatorCoordinate.fromLngLat([x.lng, x.lat]); return { x: (m.x - mid.x) / midUnit, z: (m.y - mid.y) / midUnit, y: x.z ?? 0 }; }); const tops = new Float32Array(items.length);
   const beam = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0); { const p = beam.attributes.position, c = new Float32Array(p.count * 4); for (let i = 0; i < p.count; i++) c.set([1, 1, 1, p.getY(i) > 0.5 ? 0.45 : 1], i * 4); beam.setAttribute('color', new THREE.BufferAttribute(c, 4)); }
-  const pillars = new THREE.InstancedMesh(beam, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }), Math.max(1, items.length)); pillars.frustumCulled = false; const far = new THREE.Scene(); far.add(pillars); let farMatrix: THREE.Matrix4 | null = null;
-  const settle = () => items.forEach((x, i) => { spots[i].y = map.queryTerrainElevation([x.lng, x.lat]) ?? x.z ?? 0; });
+  const pillars = new THREE.InstancedMesh(beam, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }), Math.max(1, items.length)); pillars.frustumCulled = false;
+  /* Halo em volta do pilar: mesma instância, mais larga e bem mais fraca. Somar a luz dá o brilho sobre o fundo escuro. */
+  const halo = new THREE.InstancedMesh(beam, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }), Math.max(1, items.length)); halo.frustumCulled = false; const far = new THREE.Scene(); far.add(halo, pillars); let farMatrix: THREE.Matrix4 | null = null;
+  const settle = () => items.forEach((x, i) => { spots[i].y = map.queryTerrainElevation([x.lng, x.lat]) ?? (x.z ?? 0) * show.relief; });
   function raise() {
     const z = map.getZoom(), mpp = (40075016.7 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / (512 * 2 ** z), wide = Math.max(9, Math.min(330, mpp * 2.6)), tall = Math.max(110, mpp * 78); const m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
-    items.forEach((x, i) => { const h = x.hidden ? 0 : tall * Math.max(0.07, x.pct), w = x.hidden ? 0 : wide * (x.t.id === chosen ? 2 : 1), s = spots[i]; tops[i] = h; pillars.setMatrixAt(i, m.compose(new THREE.Vector3(s.x, s.y, s.z), q, new THREE.Vector3(w, h, w))); pillars.setColorAt(i, c.set(x.color)); });
-    pillars.instanceMatrix.needsUpdate = true; if (pillars.instanceColor) pillars.instanceColor.needsUpdate = true; pillars.visible = show.pillars; (pillars.material as THREE.MeshBasicMaterial).opacity = z > 15 ? 0.2 : z > 13 ? 0.4 : 0.92;
+    items.forEach((x, i) => { const h = x.hidden ? 0 : tall * Math.max(0.07, x.pct), w = x.hidden ? 0 : wide * (x.t.id === chosen ? 2 : 1), s = spots[i]; tops[i] = h; pillars.setMatrixAt(i, m.compose(new THREE.Vector3(s.x, s.y, s.z), q, new THREE.Vector3(w, h, w))); pillars.setColorAt(i, c.set(x.color)); halo.setMatrixAt(i, m.compose(new THREE.Vector3(s.x, s.y, s.z), q, new THREE.Vector3(w * 2.6, h * 1.02, w * 2.6))); halo.setColorAt(i, c); });
+    pillars.instanceMatrix.needsUpdate = true; if (pillars.instanceColor) pillars.instanceColor.needsUpdate = true; halo.instanceMatrix.needsUpdate = true; if (halo.instanceColor) halo.instanceColor.needsUpdate = true; pillars.visible = show.pillars; halo.visible = show.pillars && !show.light;
+    const core = pillars.material as THREE.MeshBasicMaterial; core.blending = show.light ? THREE.NormalBlending : THREE.AdditiveBlending; core.opacity = z > 15 ? 0.22 : z > 13 ? 0.45 : 0.72; (halo.material as THREE.MeshBasicMaterial).opacity = z > 15 ? 0.06 : z > 13 ? 0.12 : 0.2;
   }
   /* Seções da torre que faltam viram contorno. Na estaiada, o mastro só acende com todas as partes dele. */
   const STAGE: Record<Part, string[]> = { 'Torre básica': ['base'], 'Extensão': ['extension'], Perna: ['leg'], Mastro: ['base', 'extension', 'mast', 'pin'], Cabo: [] };
@@ -69,10 +73,10 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
   const skin = (x: MapItem) => `${x.color}|${x.ghost}`;
   function detail() {
     if (gone || !items.length) return; const zoom = map.getZoom(), c = map.getCenter(), cm = MercatorCoordinate.fromLngLat(c), u = cm.meterInMercatorCoordinateUnits(); let want: number[] = [];
-    if (zoom >= NEAR_ZOOM) { const reach = Math.max(2500, 9000 * 2 ** (13 - zoom)); want = items.map((_, i) => { const p = flat(i); return [i, Math.hypot(p.x - cm.x, p.y - cm.y) / u] as const; }).filter(([i, d]) => !items[i].hidden && d < reach).sort((a, b) => a[1] - b[1]).slice(0, MAX_MODELS).map(([i]) => i); }
+    if (zoom >= NEAR_ZOOM - (show.size > 3 ? 1 : 0)) { const reach = Math.max(2500, 9000 * 2 ** (13 - zoom)); want = items.map((_, i) => { const p = flat(i); return [i, Math.hypot(p.x - cm.x, p.y - cm.y) / u] as const; }).filter(([i, d]) => !items[i].hidden && d < reach).sort((a, b) => a[1] - b[1]).slice(0, MAX_MODELS).map(([i]) => i); }
     /* A origem local acompanha a câmera: mantém a precisão em uma linha de centenas de quilômetros. */
     if (want.length && (home < 0 || !want.includes(home))) { near.forEach((x) => free(x.g)); near.clear(); home = want[0]; origin = MercatorCoordinate.fromLngLat([items[home].lng, items[home].lat]); unit = origin.meterInMercatorCoordinateUnits(); }
-    const keep = new Set(want); near.forEach((x, i) => { if (!keep.has(i) || x.skin !== skin(items[i])) { free(x.g); near.delete(i); } }); scale = Math.min(3.2, Math.max(1, 2 ** (14.9 - zoom)));
+    const keep = new Set(want); near.forEach((x, i) => { if (!keep.has(i) || x.skin !== skin(items[i])) { free(x.g); near.delete(i); } }); scale = show.size || Math.min(3.2, Math.max(1, 2 ** (14.9 - zoom)));
     for (const i of want) {
       let x = near.get(i); if (!x) { const { g, built } = body(items[i]); g.rotation.y = heading(i); scene.add(g); x = { g, skin: skin(items[i]), arm: built?.arm ?? null, top: built?.top ?? 12, base: new THREE.Vector3() }; near.set(i, x); }
       x.base = spot(i); x.g.position.copy(x.base); x.g.scale.setScalar(scale); x.g.updateMatrixWorld(true);
@@ -106,7 +110,7 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
   const runs = () => { const out: [number, number][][] = []; items.forEach((x, i) => { if (!joined(i)) out.push([]); out.at(-1)!.push([x.lng, x.lat]); }); return { type: 'FeatureCollection' as const, features: out.filter((l) => l.length > 1).map((l) => ({ type: 'Feature' as const, geometry: { type: 'LineString' as const, coordinates: l }, properties: {} })) }; };
   const source = (id: string) => map.getSource(id) as GeoJSONSource | undefined; let ready = false; const queue: (() => void)[] = []; const when = (f: () => void) => { if (ready) f(); else queue.push(f); };
   map.once('style.load', () => { if (gone) return; ready = true; source('line')!.setData(runs()); source('towers')!.setData(points()); map.addLayer(layer); raise(); queue.splice(0).forEach((f) => f()); });
-  let lift = 0; map.on('moveend', detail); map.on('zoom', () => { cancelAnimationFrame(lift); lift = requestAnimationFrame(() => { if (!gone) raise(); }); if (map.getZoom() < NEAR_ZOOM && near.size) detail(); }); map.on('render', tags);
+  let lift = 0; map.on('moveend', () => { if (!tour) detail(); }); for (const e of ['mousedown', 'touchstart', 'wheel'] as const) map.on(e, () => halt()); map.on('zoom', () => { cancelAnimationFrame(lift); lift = requestAnimationFrame(() => { if (!gone) raise(); }); if (map.getZoom() < NEAR_ZOOM && near.size) detail(); }); map.on('render', tags);
   /* A cota do terreno chega aos poucos: ao terminar de carregar, as torres são assentadas de novo. */
   map.on('idle', () => { const old = spots.map((x) => x.y); settle(); if (old.some((y, i) => Math.abs(y - spots[i].y) > 0.5)) { raise(); map.triggerRepaint(); } if ([...near].some(([i, x]) => Math.abs(spot(i).y - x.base.y) > 0.4) || (!near.size && map.getZoom() >= NEAR_ZOOM)) detail(); });
   let good = 0, bad = 0; map.on('data', (e) => { const d = e as unknown as { sourceId?: string; tile?: unknown }; if (d.sourceId === 'sat' && d.tile && !good++) cb.imagery(true); }); map.on('error', (e) => { if ((e as unknown as { sourceId?: string }).sourceId === 'sat' && ++bad === 4 && !good) cb.imagery(false); });
@@ -117,14 +121,25 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
   map.on('click', (e) => { const id = at(e.point.x, e.point.y); if (id) cb.pick(id); }); let hot = 0; map.on('mousemove', (e) => { const { x, y } = e.point; cancelAnimationFrame(hot); hot = requestAnimationFrame(() => { if (gone || map.isMoving()) return; const id = at(x, y); map.getCanvas().style.cursor = id ? 'pointer' : ''; cb.hover(id, x, y); }); }); map.on('movestart', () => cb.hover(null, 0, 0));
   const ro = new ResizeObserver(() => map.resize()); ro.observe(el);
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches; const fit = (b: LngLatBounds, pitch: number, maxZoom = 13.2) => map.fitBounds(b, { padding: inset(), pitch, bearing: 0, maxZoom, duration: calm ? 0 : 1200 });
+  // -------------------------------------------------- sobrevoo: a câmera segue a ordem da linha, de torre em torre
+  let tour: { run: number; at: number; last: number; built: number; bearing: number; list: number[]; speed: number; seen: number } | null = null;
+  function halt() { if (!tour) return; cancelAnimationFrame(tour.run); tour = null; detail(); cb.tour(null); }
+  function fly(time: number) {
+    if (!tour || gone) return; const t = tour, n = t.list.length; t.at = Math.min(n - 1, t.at + (Math.max(0, Math.min(100, time - t.last)) / 1000) * t.speed); t.last = time;
+    const i = Math.floor(t.at), f = t.at - i, a = items[t.list[i]], b = items[t.list[Math.min(n - 1, i + 1)]]; const lng = a.lng + (b.lng - a.lng) * f, lat = a.lat + (b.lat - a.lat) * f; const from = flat(t.list[Math.max(0, Math.min(i, n - 5))]), to = flat(t.list[Math.min(n - 1, i + 4)]); const goal = (Math.atan2(to.x - from.x, from.y - to.y) * 180) / Math.PI + 20; const turn = ((((goal - t.bearing) % 360) + 540) % 360) - 180; t.bearing += t.built ? turn * 0.03 : turn;
+    map.jumpTo({ center: [lng, lat], zoom: 15, pitch: 68, bearing: t.bearing, padding: { left: 0, right: 0, top: 160, bottom: 0 } }); if (time - t.built > 350) { t.built = time; detail(); }
+    const now = Math.round(t.at); if (now !== t.seen) { t.seen = now; cb.tour({ id: items[t.list[now]].t.id, done: n > 1 ? now / (n - 1) : 1 }); } if (t.at >= n - 1) { halt(); return; } t.run = requestAnimationFrame(fly);
+  }
   return {
     map,
-    dispose() { gone = true; cancelAnimationFrame(hot); ro.disconnect(); near.forEach((x) => free(x.g)); free(wires); free(pillars); renderer?.dispose(); names.remove(); map.remove(); },
-    recolor(look: (id: string) => Look) { items.forEach((x) => Object.assign(x, look(x.t.id))); when(() => source('towers')?.setData(points())); raise(); detail(); map.triggerRepaint(); },
-    layers(l: Layers) { const light = l.light !== show.light; Object.assign(show, l); when(() => { if (light) { map.setPaintProperty('sat', 'raster-brightness-max', l.light ? 1 : 0.62); map.setSky(l.light ? { 'sky-color': '#7fb0dc', 'horizon-color': '#dfeaf2', 'fog-color': '#dfe8ec', 'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 } : STYLE.sky!); } }); raise(); detail(); map.triggerRepaint(); },
-    overview() { fit(bounds, 55); },
-    range(ids: string[]) { const b = new LngLatBounds(); ids.forEach((id) => { const x = items[index.get(id) ?? -1]; if (x) b.extend([x.lng, x.lat]); }); if (!b.isEmpty()) fit(b, 62); },
+    tour(speed: number) { if (tour) { tour.speed = speed; return; } const list = items.flatMap((x, i) => (x.hidden ? [] : [i])); if (list.length < 2) return; map.stop(); cb.hover(null, 0, 0); tour = { run: 0, at: 0, last: performance.now(), built: 0, bearing: 0, list, speed, seen: -1 }; tour.run = requestAnimationFrame(fly); },
+    halt,
+    dispose() { gone = true; cancelAnimationFrame(hot); if (tour) cancelAnimationFrame(tour.run); tour = null; ro.disconnect(); near.forEach((x) => free(x.g)); free(wires); free(pillars); free(halo); renderer?.dispose(); names.remove(); map.remove(); },
+    recolor(look: (id: string) => Look) { const alone = tour && items.some((x) => look(x.t.id).hidden !== x.hidden); if (alone) halt(); items.forEach((x) => Object.assign(x, look(x.t.id))); when(() => source('towers')?.setData(points())); raise(); detail(); map.triggerRepaint(); },
+    layers(l: Layers) { const light = l.light !== show.light, relief = l.relief !== show.relief; Object.assign(show, l); if (relief) when(() => { map.setTerrain({ source: 'dem', exaggeration: l.relief }); settle(); }); when(() => { if (light) { map.setPaintProperty('sat', 'raster-brightness-max', l.light ? 1 : 0.62); map.setSky(l.light ? { 'sky-color': '#7fb0dc', 'horizon-color': '#dfeaf2', 'fog-color': '#dfe8ec', 'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 } : STYLE.sky!); } }); raise(); detail(); map.triggerRepaint(); },
+    overview() { halt(); fit(bounds, 55); },
+    range(ids: string[]) { halt(); const b = new LngLatBounds(); ids.forEach((id) => { const x = items[index.get(id) ?? -1]; if (x) b.extend([x.lng, x.lat]); }); if (!b.isEmpty()) fit(b, 62); },
     select(id: string | null) { chosen = id; raise(); when(() => map.setFilter('chosen', ['==', ['get', 'id'], chosen ?? ''])); },
-    go(id: string) { const i = index.get(id); if (i === undefined) return; const x = items[i]; const o = { center: [x.lng, x.lat] as [number, number], zoom: Math.max(15.8, Math.min(17.8, 17.8 - Math.log2((x.total ?? x.t.height ?? 40) / 36))), pitch: 72, bearing: ((heading(i) * -180) / Math.PI + 180 + 28) % 360, padding: { left: 0, right: 0, top: innerWidth < 640 ? 200 : 210, bottom: innerWidth < 640 ? 60 : 0 } }; const far = Math.hypot(map.getCenter().lng - x.lng, map.getCenter().lat - x.lat); if (calm || far > 0.6) map.jumpTo(o); else map.easeTo({ ...o, duration: 1400 }); detail(); },
+    go(id: string) { halt(); const i = index.get(id); if (i === undefined) return; const x = items[i]; const o = { center: [x.lng, x.lat] as [number, number], zoom: Math.max(15.8, Math.min(17.8, 17.8 - Math.log2((x.total ?? x.t.height ?? 40) / 36))), pitch: 72, bearing: ((heading(i) * -180) / Math.PI + 180 + 28) % 360, padding: { left: 0, right: 0, top: innerWidth < 640 ? 200 : 210, bottom: innerWidth < 640 ? 60 : 0 } }; const far = Math.hypot(map.getCenter().lng - x.lng, map.getCenter().lat - x.lat); if (calm || far > 0.6) map.jumpTo(o); else map.easeTo({ ...o, duration: 1400 }); detail(); },
   };
 }
