@@ -72,3 +72,7 @@ Execute `supabase/migrations/20261229100000_mapa_montagem.sql` uma vez no *SQL E
 ## Atualização: documento de recebimento
 
 Execute `supabase/migrations/20270101100000_documento_recebimento.sql` uma vez no *SQL Editor*, antes de publicar a interface nova. Os recebimentos existentes ganham número pela ordem de registro; nenhum outro dado muda.
+
+## Atualização: operação simplificada
+
+Execute `supabase/migrations/20270102100000_operacao_simplificada.sql` uma vez no *SQL Editor*, antes de publicar a interface nova. Cria o cadastro de materiais, o registro de cópias, a situação "Cancelada" e as funções de saída direta, cancelamento e histórico. Não altera dados existentes.

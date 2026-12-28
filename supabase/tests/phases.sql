@@ -237,6 +237,46 @@ select t.falha('documento igual na mesma NF pede confirmação', format($$select
 select public.update_receipt(:'d1', jsonb_build_object('plate','xyz9z99','delivered_on',current_date-2,'notes','corrigido','carrier_id',:'tr'));
 select t.ok('edição muda só dados complementares e aparece na lista', (select x @> '{"plate":"XYZ9Z99","notes":"corrigido","invoice":"DOC1"}' and (x->>'number')::int = :last_number + 1 from jsonb_array_elements(public.receipts_overview(:'p1')) x where x->>'id'=:'d1') and exists (select 1 from jsonb_array_elements(public.entries_overview(:'p1')) x where x->>'description'='PORCA DOC' and (x->>'number')::int = :last_number + 1));
 select t.falha('data de entrega futura é recusada', format($$select public.update_receipt('%s', jsonb_build_object('delivered_on',current_date+3))$$,:'d1'), 'futura');
+-- operação simplificada: excedente, saída em um passo, outra finalidade, cancelamento, filtros, histórico
+reset role; select t.como('admin@t'); set role authenticated;
+select t.falha('excedente continua avisando antes', format($$select public.register_entries(pg_temp.lan('%s','X1',jsonb_build_object('volume_id','%s','tower_id','%s','quantity',9)))$$,:'p1',:'ve',:'t21'), 'só precisa receber mais');
+create temp table antes as select (x->>'free')::int free, (x->>'received')::int got from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'ve';
+select coalesce((select (x->>'missing')::int + (x->>'needed')::int - (x->>'held')::int - (x->>'missing')::int from jsonb_array_elements(public.tower_materials(:'t21')->'volumes') x where x->>'id'=:'ve'),0) falta \gset
+select public.register_entries(pg_temp.lan(:'p1','X1',jsonb_build_object('volume_id',:'ve','tower_id',:'t21','quantity',9),'{"allow_extra":true}'));
+select t.ok('excedente confirmado entra: a torre leva o que precisa e o resto fica livre', (select (x->>'free')::int = a.free + 9 - :falta and (x->>'received')::int = a.got + 9 from jsonb_array_elements(public.volumes_overview(:'p1')) x, antes a where x->>'id'=:'ve') and t.coerente(:'p1'));
+select public.register_entries(pg_temp.lan(:'p1','X2','{"description":"EXT 9,0M - AA (VOL.1/1)","type":"AA","quantity":1}','{"allow_extra":true}'));
+select public.register_entries(pg_temp.lan(:'p1','X2',jsonb_build_object('volume_id',:'vx','tower_id',:'t12','quantity',2),'{"allow_extra":true}'));
+select t.ok('não previsto entra no estoque geral, sem torre', exists (select 1 from public.volume_labels where description='EXT 9,0M - AA (VOL.1/1)' and packaging_volume_id is null) and not exists (select 1 from public.volume_labels l join public.inventory_reservations r on r.volume_label_id=l.id where l.packaging_volume_id=:'vx' and r.tower_id=:'t12'));
+select t.falha('tipo diferente nunca entra para a torre', format($$select public.register_entries(pg_temp.lan('%s','X3',jsonb_build_object('volume_id','%s','tower_id','%s','quantity',1),'{"allow_extra":true}'))$$,:'p1',:'ve',:'t12'), 'a torre 1/2 é AA');
+select public.register_entries(pg_temp.lan(:'p1','X4','{"description":"LONA","quantity":2,"unit":"un"}','{"kind":"other"}'));
+select public.save_catalog(:'p1','[{"kind":"fastener","description":"Porca M20","code":"77","unit":"un","unit_weight":0.1},{"kind":"other","description":"lona","unit":"UN"}]') nc \gset
+select t.ok('cadastro aceita material e junta com o já recebido', :nc=2 and (select count(*) from jsonb_array_elements(public.catalog(:'p1')) x where upper(x->>'description')='LONA' and (x->>'received')::boolean and x->>'id' is not null)=1);
+create function pg_temp.saida(p uuid, i uuid, d date, l jsonb) returns jsonb language sql as $$ select jsonb_build_object('id',i,'project_id',p,'shipped_on',d,'destination','CANTEIRO X','plate','abc1d23','driver','M','request','{"requester":"S"}'::jsonb,'towers','[]'::jsonb,'lines',jsonb_build_array(l)) $$;
+select gen_random_uuid() e1 \gset
+select gen_random_uuid() e2 \gset
+create temp table ap as select (x->>'free')::int free from jsonb_array_elements(public.volumes_overview(:'p1')) x where x->>'id'=:'ve';
+select t.falha('saída acima do saldo é recusada por inteiro', format($$select public.register_exit(pg_temp.saida('%s','%s',current_date-1,jsonb_build_object('volume_id','%s','quantity',500,'other','Reserva')))$$,:'p1',:'e1',:'ve'), 'Saldo insuficiente');
+select t.falha('saída sem torre exige o motivo', format($$select public.register_exit(pg_temp.saida('%s','%s',current_date-1,jsonb_build_object('volume_id','%s','quantity',1)))$$,:'p1',:'e1',:'ve'), 'Informe a torre');
+select t.falha('saída antes do recebimento é recusada', format($$select public.register_exit(pg_temp.saida('%s','%s',current_date-400,jsonb_build_object('volume_id','%s','quantity',1,'other','Reserva')))$$,:'p1',:'e1',:'ve'), 'anterior ao recebimento');
+select t.falha('saída futura é recusada', format($$select public.register_exit(pg_temp.saida('%s','%s',current_date+2,jsonb_build_object('volume_id','%s','quantity',1,'other','Reserva')))$$,:'p1',:'e1',:'ve'), 'sem data futura');
+select t.ok('nenhuma tentativa deixou ordem', not exists (select 1 from public.shipments where id=:'e1'));
+select public.register_exit(pg_temp.saida(:'p1',:'e1',(now() at time zone 'America/Sao_Paulo')::date-1,jsonb_build_object('volume_id',:'ve','quantity',1,'other','Emergência em outra linha')));
+select t.ok('saída em um passo baixa o estoque, na data informada', (select (x->>'free')::int = a.free-1 from jsonb_array_elements(public.volumes_overview(:'p1')) x, ap a where x->>'id'=:'ve') and (select (shipped_at at time zone 'America/Sao_Paulo')::date = (now() at time zone 'America/Sao_Paulo')::date-1 from public.shipments where id=:'e1') and exists (select 1 from public.inventory_movements where shipment_id=:'e1' and kind='shipment' and (occurred_at at time zone 'America/Sao_Paulo')::date = (now() at time zone 'America/Sao_Paulo')::date-1) and t.coerente(:'p1'));
+select t.ok('repetir o mesmo envio não duplica', (public.register_exit(pg_temp.saida(:'p1',:'e1',current_date-1,jsonb_build_object('volume_id',:'ve','quantity',1,'other','x')))->>'repeated')::boolean and (select count(*)=1 from public.shipment_items where shipment_id=:'e1'));
+select t.falha('cancelar exige justificativa', format($$select public.cancel_shipment('%s',' ')$$,:'e1'), 'justificativa');
+select public.cancel_shipment(:'e1','Lançada errada');
+select t.ok('cancelar devolve o material e mantém o registro', (select (x->>'free')::int = a.free from jsonb_array_elements(public.volumes_overview(:'p1')) x, ap a where x->>'id'=:'ve') and (select o.stage='cancelled' from public.shipments s join public.config_options o on o.id=s.status_id where s.id=:'e1') and exists (select 1 from public.inventory_movements where shipment_id=:'e1' and kind='return' and reason like 'Saída cancelada:%'));
+select t.falha('ordem cancelada não volta a sair', format($$select public.advance_shipment('%s',(select id from public.config_options where domain='shipment_status' and stage='in_transit'),null,null)$$,:'e1'), 'encerrada');
+select t.ok('estoque filtra por fornecedor e por torre', (select bool_and(x->'suppliers' ? 'Fab') and count(*)>0 from jsonb_array_elements(public.stock_summary(:'p1','{"supplier":"Fab"}')) x) and jsonb_array_length(public.stock_summary(:'p1','{"supplier":"NINGUEM"}'))=0 and jsonb_array_length(public.stock_summary(:'p1',jsonb_build_object('tower',:'t21')))>0);
+select t.ok('expedido é a soma do que saiu', (select bool_and((x->>'received')::numeric = (x->>'balance')::numeric + (x->>'shipped')::numeric) from jsonb_array_elements(public.stock_summary(:'p1')) x));
+-- o histórico somado até hoje tem de dar o mesmo saldo livre que o estoque
+create temp table hist as select public.aptitude_history(:'p1') h;
+select t.ok('histórico até hoje fecha com o saldo livre de cada volume', (with ids as (select volume_id, row_number() over (order by volume_id)-1 i from (select distinct cv.packaging_volume_id volume_id from public.tower_composition_volumes cv join public.tower_compositions c on c.id=cv.composition_id join public.tower_revisions r on r.id=c.tower_revision_id join public.engineering_revisions e on e.id=r.revision_id and e.status='effective' where c.project_id=:'p1' and c.status='calculated') z),
+  s as (select (x->>1)::int i, sum((x->>3)::int) q from hist, jsonb_array_elements(h->'events') x where x->>2 is null group by 1),
+  v as (select (x->>'id')::uuid id, (x->>'free')::int free, (x->>'reserved')::int res from jsonb_array_elements(public.volumes_overview(:'p1')) x)
+  select bool_and(coalesce(s.q,0)=v.free) from ids join v on v.id=ids.volume_id left join s using (i)));
+select public.log_backup(:'p1', 10); select t.ok('cópia de segurança fica registrada', (select count(*)=1 from public.backup_logs where project_id=:'p1'));
+select t.ok('situação da linha traz o que já saiu', (select bool_or((x->>'out')::int > 0) from jsonb_array_elements(public.line_status(:'p1')->'towers') x));
 select t.falha('ninguém grava aptidão pela tela', $$update public.tower_aptitude set apt=true where true$$, 'permission denied');
 reset role;
 select t.como('eng@t'); set role authenticated;
@@ -244,6 +284,10 @@ select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p
 select t.ok('outro projeto: 3D, 4D e relatórios vazios', public.line_geometry(:'p1') is null and public.timeline(:'p1') is null and public.labels_report(:'p1',false) is null and public.movements_report(:'p1',null,null) is null and public.missing_items(:'p1') is null and public.assembly_report(:'p1') is null);
 select t.ok('outro projeto: lançamentos, saldo e stubs vazios', public.entries_overview(:'p1') is null and public.stock_items(:'p1') is null and public.stubs_overview(:'p1') is null and public.entry_keys(:'p1') is null and not exists (select 1 from public.stub_items) and not exists (select 1 from public.item_codes));
 select t.ok('outro projeto: aptidão, estoque e materiais vazios', public.line_status(:'p1') is null and public.stock_summary(:'p1') is null and public.tower_materials(:'t11') is null and not exists (select 1 from public.tower_aptitude));
+select t.ok('outro projeto: cadastro, histórico e cópias vazios', public.catalog(:'p1') is null and public.aptitude_history(:'p1') is null and public.stock_summary(:'p1','{}') is null and not exists (select 1 from public.item_catalog) and not exists (select 1 from public.backup_logs));
+select t.falha('outro projeto: não registra saída', format($$select public.register_exit(jsonb_build_object('id',gen_random_uuid(),'project_id','%s'))$$,:'p1'), 'não permite');
+select t.falha('outro projeto: não cancela saída', format($$select public.cancel_shipment('%s','x')$$,:'e1'), 'não permite');
+select t.falha('outro projeto: não grava cadastro', format($$select public.save_catalog('%s','[]')$$,:'p1'), 'não permite');
 select t.falha('outro projeto: não grava documento', format($$select public.register_document(jsonb_build_object('id',gen_random_uuid(),'project_id','%s'))$$,:'p1'), 'não permite');
 select t.falha('outro projeto: não edita recebimento', format($$select public.update_receipt('%s','{}')$$,:'d1'), 'não permite');
 select t.falha('outro projeto: não emite romaneio', format($$select public.issue_romaneio('%s')$$,:'s10'), 'não permite');

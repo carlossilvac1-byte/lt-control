@@ -13,7 +13,7 @@
 | Estoque | Saldo só de volumes de torre, separado da lista de volumes | Corrigido: consolidado de todo material, somado dos mesmos volumes |
 | Ambiente 3D/4D | Quatro telas; torre escolhida uma a uma; trecho de 10 torres | Reorganizado em uma tela com a linha inteira |
 | Situação da torre | Nomes e cores diferentes em cada tela | Unificada em uma consulta do banco |
-| Navegação | Dashboard como entrada; engenharia misturada a cadastro | Reorganizada em nove módulos |
+| Navegação | Dashboard como entrada; engenharia misturada a cadastro | Reorganizada; hoje, sete módulos (seção 11) |
 
 ## 2. Regras da aptidão
 
@@ -75,3 +75,19 @@ Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres 
 - **Recebimento:** um documento por nota fiscal, com número sequencial por projeto, itens de várias categorias, colagem do Excel e anexos. Grava tudo ou nada em `register_document`.
 - **Edição controlada:** depois de salvo, `update_receipt` só altera transportadora, placa, data da entrega, pedido e observações. Quantidade errada se corrige por ajuste auditado.
 - **Saída e Expedição:** a mesma ordem vista em duas etapas. Saída cuida de solicitação, separação e romaneio; Expedição, de carregamento, transporte e entrega.
+
+## 11. Operação simplificada
+
+**Menu:** Dashboard, Ambiente 3D/4D, Recebimento, Saída de Materiais, Estoque e Pátio, Relatórios e Administração. Composição e montagem ficam em *Estoque e Pátio > Torres*; projeto, lista, matrizes, regras e cadastro de materiais, em *Administração*. Os endereços antigos redirecionam.
+
+**Cores:** verde, material completo; amarelo, parte do material; vermelho, nenhum volume disponível ou montagem parada; azul, material completo já expedido ou torre em montagem; roxo, concluída; cinza, sem composição calculada. A regra está em `situationOf` (`src/lib/logistics.ts`). Torre com saída parcial e volume em falta continua amarela, para a pendência não sumir.
+
+**Recebimento:** excedente e item fora da matriz geram aviso (`hint = 'extra'`) e entram com `allow_extra`. A torre leva só o que precisa; o resto fica livre. Volume de outro tipo nunca é aceito para a torre.
+
+**Saída:** `register_exit` grava, baixa e registra a movimentação na mesma transação, com a data informada. Não há saída acima do saldo. Volume de torre sai sem torre apenas com motivo. `cancel_shipment` devolve o material e mantém a ordem como cancelada.
+
+**4D:** `aptitude_history` entrega os registros datados e `replay` (`src/lib/twin.ts`) refaz a conta para o dia escolhido, com a mesma prioridade do banco. No dia atual o resultado é igual ao do banco. A composição usada é a vigente hoje.
+
+**Cópia de segurança:** *Administração > Cópia de segurança* baixa um `.zip` com os registros do projeto e guarda data e autor. Não inclui anexos e não é automática.
+
+**Desempenho do 3D:** os pilares da linha são uma só chamada de desenho; os modelos entram só perto da câmera, no máximo 60 por vez.

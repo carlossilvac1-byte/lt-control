@@ -11,7 +11,7 @@ import { State, useFeedback } from './ui';
 export function WithProject({ children }: { children: (p: Project) => ReactNode }) {
   const { project, loading, error } = useCurrentProject();
   const { data: me } = useMe();
-  if (!project) return <div className="panel m-4 lg:m-6"><State loading={loading} error={error} empty={me?.is_admin ? <><p className="mb-3">Nenhum projeto cadastrado.</p><Link to="/projetos?novo=1" className="font-semibold text-brand-dark">Cadastrar o primeiro projeto</Link></> : 'Você ainda não está vinculado a nenhum projeto. Peça ao administrador para definir o seu perfil.'} /></div>;
+  if (!project) return <div className="panel m-4 lg:m-6"><State loading={loading} error={error} empty={me?.is_admin ? <><p className="mb-3">Nenhum projeto cadastrado.</p><Link to="/administracao?novo=1" className="font-semibold text-brand-dark">Cadastrar o primeiro projeto</Link></> : 'Você ainda não está vinculado a nenhum projeto. Peça ao administrador para definir o seu perfil.'} /></div>;
   return children(project);
 }
 export function Files({ files }: { files: FileRef[] | null }) {
@@ -40,6 +40,6 @@ export const kg = (v: number | null | undefined) => (v == null ? '' : `${Number(
 export const ton = (v: number) => `${(v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} t`;
 export const shortVolume = (label: string) => label.replace(/^EMB \S+ \((.*)\) \(VOL\.(\d+\/\d+)\)$/, '$1 · vol. $2');
 export const STATE: Record<string, [string, 'slate' | 'teal' | 'blue' | 'amber' | 'red' | 'green' | 'violet']> = { received: ['Recebido', 'amber'], stored: ['Armazenado', 'teal'], picked: ['Separado', 'blue'], shipped: ['Em trânsito', 'violet'], delivered: ['No canteiro', 'green'], consumed: ['Consumido', 'slate'], returned: ['Devolvido', 'amber'], written_off: ['Baixado', 'slate'] };
-export const KIND: Record<string, string> = { cable: 'Cabos', insulator: 'Isoladores', fastener: 'Fixadores', steel: 'Ferragem', stub: 'Stubs' };
+export const KIND: Record<string, string> = { cable: 'Cabos', insulator: 'Isoladores', fastener: 'Fixadores', steel: 'Ferragem', stub: 'Stubs', other: 'Outros materiais' };
 /** Número do documento de recebimento, como aparece em toda a operação. */
 export const receiptNo = (n: number | null | undefined) => (n ? `REC-${String(n).padStart(4, '0')}` : '');

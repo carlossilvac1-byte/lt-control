@@ -71,7 +71,7 @@ test('administrador cadastra projeto com lotes, empresas e responsável', async 
 });
 
 test('edição simultânea não sobrescreve a de outra pessoa', async ({ page }) => {
-  await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Projetos e Engenharia' }).click();
+  await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Administração' }).click();
   await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await page.getByRole('button', { name: 'Editar' }).click();
   await sql("update public.projects set notes='alterado por outra pessoa' where true");
   await page.getByLabel('Nome do projeto').fill('Nome conflitante'); await page.getByRole('button', { name: 'Salvar projeto' }).click();
@@ -86,7 +86,7 @@ test('edição simultânea não sobrescreve a de outra pessoa', async ({ page })
 test('administração: acesso, permissões, listas e auditoria', async ({ page }) => {
   await sql(`insert into public.projects(code,name,status_id) select 'OUTRO-02','Outro projeto',id from public.config_options where domain='project_status' and code='planned'`);
   await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Configurações' }).click(); await expect(page.getByRole('heading', { name: 'Administração' })).toBeVisible();
-  await shot(page, '06-usuarios');
+  await page.getByRole('link', { name: 'Usuários' }).click(); await shot(page, '06-usuarios');
   await page.getByRole('button', { name: 'Liberar acesso' }).click(); await page.getByRole('button', { name: 'Salvar acesso' }).click();
   await expect(page.getByRole('alert')).toContainText('pelo menos um projeto');
   await page.getByLabel('EXEMPLO-01').selectOption('Logística'); await page.getByRole('button', { name: 'Salvar acesso' }).click();
@@ -108,8 +108,8 @@ test('administração: acesso, permissões, listas e auditoria', async ({ page }
 test('operador vê só o seu projeto e só o que o perfil permite', async ({ page }) => {
   await login(page, 'operador@exemplo.test');
   await expect(page.getByLabel('Projeto aberto').locator('option')).toHaveCount(1);
-  await page.goto('/#/administracao'); await expect(page.getByRole('heading', { name: 'Projetos e Engenharia' })).toBeVisible(); await expect(page.getByRole('link', { name: 'Administração' })).toHaveCount(0); await expect(page.getByRole('link', { name: 'Usuários' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Projetos e Engenharia' }).click(); await expect(page.getByRole('button', { name: 'Novo projeto' })).toHaveCount(0);
+  await page.goto('/#/administracao'); await expect(page.getByRole('heading', { name: 'Administração' })).toBeVisible(); for (const l of ['Usuários', 'Auditoria', 'Cópia de segurança']) await expect(page.getByRole('link', { name: l })).toHaveCount(0); await page.goto('/#/administracao/usuarios'); await expect(page).toHaveURL(/#\/administracao$/);
+  await page.getByRole('link', { name: 'Administração' }).click(); await expect(page.getByRole('button', { name: 'Novo projeto' })).toHaveCount(0);
   await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await expect(page.getByRole('button', { name: 'Editar' })).toBeVisible(); // permissão concedida no teste anterior
   await page.getByRole('button', { name: 'Fechar' }).click();
   await page.keyboard.press('Control+k'); await page.getByLabel('Pesquisar torre, material').fill('relat'); await shot(page, '10-pesquisa'); await page.keyboard.press('Enter');
@@ -121,20 +121,20 @@ test('operador vê só o seu projeto e só o que o perfil permite', async ({ pag
 test('celular e tablet: menu recolhido e sem rolagem lateral da página', async ({ page }) => {
   for (const [w, h] of [[390, 844], [820, 1180]]) {
     await page.setViewportSize({ width: w, height: h }); await page.context().clearCookies(); await page.goto('/'); await page.evaluate(() => localStorage.clear()); await page.reload();
-    await login(page, 'admin@exemplo.test'); await expect(page.getByRole('heading', { name: 'Ambiente Integrado' })).toBeVisible();
-    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'dashboard', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'saida', 'saida/nova', 'expedicao', 'recebimento/novo', 'estoque/movimentacoes', 'montagem', 'composicao/quadro', 'estoque/patio', 'estoque/volumes', 'relatorios']) {
+    await login(page, 'admin@exemplo.test'); await expect(page.getByRole('heading', { name: 'Ambiente 3D/4D' })).toBeVisible();
+    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/materiais', 'administracao/copia', 'estoque/estrutura', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'dashboard', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'saida', 'saida/nova', 'expedicao', 'recebimento/novo', 'estoque/movimentacoes', 'montagem', 'composicao/quadro', 'estoque/patio', 'estoque/volumes', 'relatorios']) {
       await page.goto(`/#/${r}`); await page.waitForTimeout(300);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${r} em ${w}px`).toBe(true);
       if (w === 390 && r === 'projetos?novo=1') { await shot(page, '11-celular-form'); await page.getByRole('button', { name: 'Cancelar' }).click(); }
     }
     await page.goto('/#/'); await page.getByRole('button', { name: 'Abrir menu' }).click(); await page.waitForTimeout(250); if (w === 390) await shot(page, '12-celular-menu');
-    await page.getByRole('link', { name: 'Montagem' }).click(); await expect(page.getByRole('heading', { name: 'Montagem' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Módulos' }).getByRole('link')).toHaveText(['Dashboard', 'Ambiente 3D/4D', 'Recebimento', 'Saída de Materiais', 'Estoque e Pátio', 'Relatórios', 'Administração']); await page.getByRole('link', { name: 'Estoque e Pátio' }).click(); await expect(page.getByRole('heading', { name: 'Estoque e Pátio' })).toBeVisible();
   }
 });
 
 test('menu recolhido, projeto mantido e tabela com filtros, seleção e exportação', async ({ page }) => {
   await sql("update public.users_profiles set status='active' where email='operador@exemplo.test'"); await login(page, 'admin@exemplo.test'); await page.getByLabel('Projeto aberto').selectOption({ label: 'OUTRO-02 · Outro projeto' }); await page.getByRole('button', { name: 'Recolher menu' }).click(); await page.getByRole('link', { name: 'Recebimento' }).click(); await expect(page.getByLabel('Projeto aberto').locator('option:checked')).toContainText('OUTRO-02'); await page.reload(); await expect(page.getByRole('button', { name: 'Expandir menu' })).toBeVisible(); await expect(page.getByLabel('Projeto aberto').locator('option:checked')).toContainText('OUTRO-02');
-  await page.getByRole('button', { name: 'Expandir menu' }).click(); await page.getByRole('button', { name: /^Notificações/ }).click(); await expect(page.getByText('projeto sem sistema de referência confirmado')).toBeVisible(); await page.keyboard.press('Escape'); await page.getByRole('link', { name: 'Projetos e Engenharia' }).click(); await expect(page.locator('tbody tr')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Expandir menu' }).click(); await page.getByRole('button', { name: /^Notificações/ }).click(); await expect(page.getByText('projeto sem sistema de referência confirmado')).toBeVisible(); await page.keyboard.press('Escape'); await page.getByRole('link', { name: 'Administração' }).click(); await expect(page.locator('tbody tr')).toHaveCount(2);
   await page.getByRole('button', { name: 'Filtrar colunas' }).click(); await page.getByLabel('Filtrar Tensão (kV)').fill('>300'); await expect(page.locator('tbody tr')).toHaveCount(1); await expect(page.getByText('1 com os filtros de coluna')).toBeVisible(); await page.getByLabel('Filtrar Tensão (kV)').fill(''); await page.getByLabel('Filtrar Projeto', { exact: true }).selectOption('Outro projeto'); await expect(page.locator('tbody tr')).toHaveCount(1); await page.getByRole('button', { name: 'Tirar filtros' }).click();
   await page.getByRole('row', { name: /EXEMPLO-01/ }).getByRole('checkbox').check(); await expect(page.getByText('1 selecionada')).toBeVisible(); for (const k of ['Excel', 'PDF']) { const [x] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: k, exact: true }).click()]); expect(x.suggestedFilename()).toContain(k === 'PDF' ? '.pdf' : '.xlsx'); await x.saveAs(`capturas/tabela.${k.toLowerCase()}`); }
   await page.getByRole('button', { name: 'Usuário conectado' }).click(); await page.getByRole('button', { name: 'Sair' }).click(); await expect(page.getByLabel('E-mail')).toBeVisible();

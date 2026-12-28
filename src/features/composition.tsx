@@ -1,27 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { DataTable, type Col } from '../components/DataTable';
-import { WithProject, kg, shortVolume, ton } from '../components/common';
-import { Badge, Button, Drawer, Field, FormError, PageTitle, State, useFeedback } from '../components/ui';
+import { kg, shortVolume } from '../components/common';
+import { Badge, Button, Drawer, Field, FormError, State, useFeedback } from '../components/ui';
 import { useSave } from '../lib/api';
 import { message } from '../lib/errors';
 import { num, parseDecimal, plain, qty } from '../lib/format';
 import { useLine, type Line } from '../lib/logistics';
-import { rpc, useDetail, useEngineering, useVolumes, type Tower, type TowerType, type Volume } from '../lib/ops';
+import { rpc, useDetail, useEngineering, type Tower, type TowerType, type Volume } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
 import { SHAPE_FIELDS, type Shape } from '../three/tower';
-import { Board } from './board';
 import { calcText } from './engineering';
-import { TowerStatus } from './mountable';
-
-export function Composition() {
-  const { tab = '' } = useParams(); const [params] = useSearchParams();
-  if (tab === 'lista' || tab === 'matrizes') return <Navigate to={`/projetos/${tab}`} replace />;
-  return <><PageTitle title="Composição de Torres" text="O que cada torre precisa, o que já existe para ela e o que ainda falta." base="/composicao" tabs={[['', 'Status por torre'], ['quadro', 'Quadro da linha'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo']]} />
-    <WithProject>{(p) => tab === 'quadro' ? <Board key={p.id} p={p} /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={`${p.id}${params.get('filtro') ?? ''}`} p={p} />}</WithProject></>;
-}
 
 const FILTERS: Record<string, [string, (t: Tower, r?: Line) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.by.get(t.id)?.apt)], faltam: ['Não dá montagem', (t, r) => !r?.by.get(t.id)?.apt], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
 export function useTowerFilter(rows: Tower[] | undefined, r?: Line) {
@@ -40,17 +31,6 @@ export function volumeCols(): Col<Volume>[] {
     { key: 'needed', label: 'Necessário', value: (v) => v.needed, num: true }, { key: 'received', label: 'Recebido', value: (v) => v.received, num: true }, { key: 'missing', label: 'Falta', value: (v) => Math.max(0, v.needed - v.received), num: true, render: (v) => { const n = Math.max(0, v.needed - v.received); return n ? <strong className="text-amber-800">{num(n)}</strong> : '0'; } },
     { key: 'free', label: 'Livre', value: (v) => v.free, num: true }, { key: 'reserved', label: 'Reservado', value: (v) => v.reserved, num: true }, { key: 'transit', label: 'Em trânsito', value: (v) => v.shipped - v.delivered, num: true }, { key: 'site', label: 'No canteiro', value: (v) => v.delivered - v.consumed, num: true }, { key: 'consumed', label: 'Consumido', value: (v) => v.consumed, num: true }];
 }
-function Volumes({ p }: { p: Project }) {
-  const { data, isLoading, error, refetch } = useVolumes(p.id);
-  const [q, setQ] = useState(''); const [type, setType] = useState(''); const [miss, setMiss] = useState(false);
-  const [open, setOpen] = useState<Volume | null>(null);
-  const cols = useMemo(volumeCols, []);
-  const rows = (data ?? []).filter((v) => (!type || v.type === type) && (!miss || v.received < v.needed) && plain(v.label).includes(plain(q.trim())));
-  return <div className="panel"><div className="bar"><input className="input max-w-72" aria-label="Filtrar volumes" placeholder="Extensão, perna, volume" value={q} onChange={(e) => setQ(e.target.value)} />
-    <select className="input max-w-44" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{[...new Set((data ?? []).map((v) => v.type))].map((t) => <option key={t}>{t}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={miss} onChange={(e) => setMiss(e.target.checked)} />Só o que falta receber</label></div>
-    <State loading={isLoading} error={error} retry={refetch} empty={data && !data.length && 'Aprove ao menos uma matriz de embalagem para ver os volumes.'}><DataTable rows={rows} cols={cols} onRow={setOpen} exportName={`${p.code} volumes`} footer={`${num(rows.reduce((a, v) => a + v.needed, 0))} necessários · ${num(rows.reduce((a, v) => a + v.received, 0))} recebidos · ${ton(rows.reduce((a, v) => a + Math.max(0, v.needed - v.received) * v.weight, 0))} a receber`} /></State>
-    {open && <VolumeItems v={open} onClose={() => setOpen(null)} />}</div>;
-}
 export function VolumeItems({ v, onClose }: { v: Pick<Volume, 'id' | 'label'>; onClose: () => void }) {
   const { data, isLoading, error } = useDetail<{ code: string; description: string; length: number | null; quantity: number; weight: number }[]>('volume_items', { p_volume: v.id });
   return <Drawer title={shortVolume(v.label)} width="620px" onClose={onClose}><State loading={isLoading} error={error}><table className="w-full"><thead><tr>{['Peça', 'Descrição', 'Comprimento', 'Quantidade', 'Peso'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{data?.map((i, n) => <tr key={n}><td className="td font-semibold">{i.code}</td><td className="td">{i.description}</td><td className="td whitespace-nowrap">{i.length && `${num(i.length)} mm`}</td><td className="td">{num(i.quantity)}</td><td className="td whitespace-nowrap">{kg(i.weight)}</td></tr>)}</tbody></table></State></Drawer>;
@@ -59,7 +39,7 @@ export function VolumeItems({ v, onClose }: { v: Pick<Volume, 'id' | 'label'>; o
 // ------------------------------------------------------------ regras
 const FAMILY: Record<string, string> = { self_supporting: 'Autoportante', guyed: 'Estaiada', other: 'Outra' };
 const SOURCE: Record<string, string> = { always: 'Toda torre', extension_m: 'Extensão', leg_a_m: 'Perna A', leg_b_m: 'Perna B', leg_c_m: 'Perna C', leg_d_m: 'Perna D', mast_e_m: 'Mastro E', mast_f_m: 'Mastro F' };
-function Rules({ p }: { p: Project }) {
+export function Rules({ p }: { p: Project }) {
   const { data, isLoading, error, refetch } = useEngineering(p.id);
   const [open, setOpen] = useState<string | null>(null);
   const t = data?.types.find((x) => x.id === open); const rule = (x: TowerType): [string, 'amber' | 'green' | 'slate'] => (x.family === 'guyed' && x.mast_base == null ? ['Falta altura do mastro', 'amber'] : x.rules?.some((r) => !r.approved) ? ['Aguardando aprovação', 'amber'] : x.rules?.length ? ['Aprovadas', 'green'] : ['', 'slate']);

@@ -9,19 +9,24 @@ import { message } from '../lib/errors';
 import { useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import type { Audit, Color, Member, Option, Profile } from '../lib/types';
+import { WithProject } from '../components/common';
+import { Backup } from './backup';
+import { Catalog } from './catalog';
 import { Companies, KINDS } from './companies';
+import { Rules } from './composition';
+import { ConstructionLists, Matrices } from './engineering';
+import { Projects } from './projects';
 
-const TABS: TabItem[] = [['', 'Usuários'], ['perfis', 'Perfis e permissões'], ['empresas', 'Empresas'], ['listas', 'Situações e listas'], ['auditoria', 'Auditoria']];
+/** Cadastros do projeto ficam abertos a quem participa dele, com as permissões de cada perfil. Acessos e listas do sistema são só do administrador. */
+const OPEN: TabItem[] = [['', 'Projetos'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem'], ['regras', 'Regras por tipo'], ['materiais', 'Materiais']];
+const RESTRICTED: TabItem[] = [['empresas', 'Empresas'], ['usuarios', 'Usuários'], ['perfis', 'Perfis e permissões'], ['listas', 'Situações e listas'], ['copia', 'Cópia de segurança'], ['auditoria', 'Auditoria']];
 
 export function Admin() {
-  const { tab = '' } = useParams(); const [params] = useSearchParams(); const { data: me } = useMe();
-  if (tab === 'projetos' || (me && !me.is_admin)) return <Navigate to={`/projetos${params.size ? `?${params}` : ''}`} replace />;
-  return (
-    <>
-      <PageTitle title="Administração" text="Acessos, perfis, empresas, listas do sistema e auditoria." base="/administracao" label="Seções da administração" tabs={TABS} />
-      {tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}
-    </>
-  );
+  const { tab = '' } = useParams(); const [params] = useSearchParams(); const { data: me } = useMe(); const tabs = me?.is_admin ? [...OPEN, ...RESTRICTED] : OPEN;
+  if (tab === 'projetos' || (me && !tabs.some(([t]) => t === tab))) return <Navigate to={`/administracao${params.size ? `?${params}` : ''}`} replace />;
+  return <><PageTitle title="Administração" text="Projeto, engenharia, cadastros e acessos." base="/administracao" label="Seções da administração" tabs={tabs} />
+    {tab === '' ? <Projects /> : ['lista', 'matrizes', 'regras', 'materiais', 'copia'].includes(tab) ? <WithProject>{(p) => (tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : tab === 'materiais' ? <Catalog key={p.id} p={p} /> : <Backup key={p.id} p={p} />)}</WithProject>
+      : tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}</>;
 }
 
 // ------------------------------------------------------------ usuários

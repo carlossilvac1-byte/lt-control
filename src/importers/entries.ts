@@ -1,7 +1,7 @@
 // Lê a planilha de lançamentos (cabos, isoladores, fixadores, ferragem) e o detalhamento de stubs. Reconhece cada aba pelo cabeçalho, não pelo nome.
 import { normalize, openWorkbook, type Cell, type Sheet } from './xlsx.ts';
 
-export type Kind = 'steel' | 'cable' | 'insulator' | 'fastener' | 'stub';
+export type Kind = 'steel' | 'cable' | 'insulator' | 'fastener' | 'stub' | 'other';
 export type EntryLine = { line_key: string; description: string; quantity: number; unit?: string; weight?: number | null; unit_weight?: number | null; romaneio?: string; code?: string; type?: string; category?: string; reel?: string; reel_type?: string; site?: string; position?: string; volume_id?: string };
 export type EntryRow = EntryLine & { kind: Kind; date: string; invoice: string; supplier: string; sheet: string; row: number };
 export type RowIssue = { level: 'error' | 'warning'; where: string; text: string };

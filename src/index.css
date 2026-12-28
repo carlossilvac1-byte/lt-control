@@ -34,6 +34,18 @@
   @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 }
 .tower-names { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
-.tower-names button { position: absolute; left: 0; top: 0; padding: 0 5px; border: 2px solid; border-radius: 4px; background: #fffffff2; color: #1a1f2e; font-size: 12px; font-weight: 600; line-height: 17px; white-space: nowrap; pointer-events: auto; cursor: pointer; }
-.tower-names button[hidden] { display: none; }
+.tower-names button { position: absolute; left: 0; top: 0; padding: 0 6px; border: 1px solid; border-radius: 5px; background: #0e1526e6; color: #f1f5fb; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; pointer-events: auto; cursor: pointer; }
+.tower-names button.on { background: #f1f5fb; color: #0e1526; z-index: 1; }
 .maplibregl-map.maplibregl-map { position: absolute; font: inherit; }
+/* Ambiente 3D/4D: mesmos componentes, com as cores trocadas para o fundo escuro. */
+.immersive { color-scheme: dark; background: #0b1020; color: var(--color-ink);
+  --color-white: #151d30; --color-canvas: #1b2540; --color-head: #1f2a45; --color-line: #313d5a; --color-ink: #eef2f9; --color-muted: #a9b5cb; --color-brand-dark: #4fd1c0;
+  --color-green-50: #103528; --color-red-50: #3c1a20; --color-amber-50: #3a2b0e; --color-blue-50: #14294d; --color-violet-50: #2a1f4d; --color-teal-50: #10363a; --color-slate-100: #28334d; --color-slate-200: #323e5b;
+  --color-green-800: #86efac; --color-green-900: #a7f3c9; --color-red-700: #fca5a5; --color-red-800: #fca5a5; --color-red-900: #fecaca; --color-red-300: #7f3440; --color-amber-800: #fcd34d; --color-amber-900: #fde68a; --color-blue-800: #93c5fd; --color-blue-900: #bfdbfe; --color-violet-800: #c4b5fd; --color-slate-700: #cbd5e1; --color-teal-800: #7ee0d2; }
+.immersive .text-white, .immersive .bg-red-700 { color: #fff; } .immersive .bg-red-700 { background: #b4232f; }
+.immersive .bg-brand-dark { background: #0b6e66; } .immersive .input { border-color: #3d4a6b; background: #111829; }
+.immersive .glass { background: #0f1729e8; border: 1px solid #2c3854; border-radius: 8px; box-shadow: 0 6px 20px #0006; }
+.immersive .dock { background: #0f1729; }
+.immersive .hud { position: absolute; z-index: 500; pointer-events: none; } .immersive .hud > * , .immersive .hud.glass { pointer-events: auto; }
+.immersive .maplibregl-ctrl-bottom-right { bottom: 62px; } .immersive .maplibregl-ctrl-bottom-left { bottom: 62px; left: 250px; } .immersive.timed .maplibregl-ctrl-bottom-right { bottom: 160px; } .immersive.timed .maplibregl-ctrl-bottom-left { display: none; } .immersive .maplibregl-ctrl-group { background: #0f1729; border: 1px solid #2c3854; } .immersive .maplibregl-ctrl-group button + button { border-color: #2c3854; } .immersive .maplibregl-ctrl-icon { filter: invert(1); } .immersive .maplibregl-ctrl-scale { background: #0f1729b3; border-color: #a9b5cb; color: #eef2f9; }
+@media (max-width: 639px) { .immersive .maplibregl-ctrl-bottom-right, .immersive .maplibregl-ctrl-bottom-left { display: none; } }
