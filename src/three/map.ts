@@ -100,6 +100,6 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
     overview() { fit(bounds, 40); },
     range(ids: string[]) { const b = new LngLatBounds(); ids.forEach((id) => { const x = items[index.get(id) ?? -1]; if (x) b.extend([x.lng, x.lat]); }); if (!b.isEmpty()) fit(b, 55); },
     select(id: string | null) { chosen = id; when(() => map.setFilter('chosen', ['==', ['get', 'id'], chosen ?? ''])); },
-    go(id: string) { const i = index.get(id); if (i === undefined) return; const x = items[i]; const o = { center: [x.lng, x.lat] as [number, number], zoom: 17.8, pitch: 72, bearing: ((heading(i) * -180) / Math.PI + 180 + 28) % 360, padding: { left: innerWidth >= 640 && el.clientWidth > 480 ? 240 : 0, right: 0, top: 120, bottom: 0 } }; const far = Math.hypot(map.getCenter().lng - x.lng, map.getCenter().lat - x.lat); if (calm || far > 0.6) map.jumpTo(o); else map.easeTo({ ...o, duration: 1400 }); detail(); },
+    go(id: string) { const i = index.get(id); if (i === undefined) return; const x = items[i]; const o = { center: [x.lng, x.lat] as [number, number], zoom: Math.max(15.8, Math.min(17.8, 17.8 - Math.log2((x.total ?? x.t.height ?? 40) / 36))), pitch: 72, bearing: ((heading(i) * -180) / Math.PI + 180 + 28) % 360, padding: { left: innerWidth >= 640 && el.clientWidth > 480 ? 240 : 0, right: 0, top: innerWidth < 640 ? 260 : 170, bottom: 0 } }; const far = Math.hypot(map.getCenter().lng - x.lng, map.getCenter().lat - x.lat); if (calm || far > 0.6) map.jumpTo(o); else map.easeTo({ ...o, duration: 1400 }); detail(); },
   };
 }
