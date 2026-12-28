@@ -7,21 +7,22 @@ import { Badge, Button, Drawer, Field, FormError, PageTitle, State, useFeedback 
 import { useSave } from '../lib/api';
 import { message } from '../lib/errors';
 import { num, parseDecimal, plain, qty } from '../lib/format';
-import type { Cross } from '../lib/logistics';
+import { useLine, type Line } from '../lib/logistics';
 import { rpc, useDetail, useEngineering, useVolumes, type Tower, type TowerType, type Volume } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
-import { calcText } from './engineering';
-import { AssemblyMap, TowerStatus } from './mountable';
+import { SHAPE_FIELDS, type Shape } from '../three/tower';
+import { ConstructionLists, Matrices, calcText } from './engineering';
+import { TowerStatus } from './mountable';
 
 export function Composition() {
   const { tab = '' } = useParams();
-  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Mapa de montagem'], ['status', 'Status por torre'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo']]} />
-    <WithProject>{(p) => tab === 'status' ? <TowerStatus key={p.id} p={p} /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <AssemblyMap key={p.id} p={p} />}</WithProject></>;
+  return <><PageTitle title="Composição de Torres" /><Tabs base="/composicao" items={[['', 'Status por torre'], ['volumes', 'Volumes do projeto'], ['regras', 'Regras por tipo'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />
+    <WithProject>{(p) => tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : tab === 'volumes' ? <Volumes key={p.id} p={p} /> : tab === 'regras' ? <Rules key={p.id} p={p} /> : <TowerStatus key={p.id} p={p} />}</WithProject></>;
 }
 
-const FILTERS: Record<string, [string, (t: Tower, r?: Cross) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.ready.has(t.id))], faltam: ['Não dá montagem', (t, r) => !r?.ready.has(t.id)], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
-export function useTowerFilter(rows: Tower[] | undefined, r?: Cross) {
+const FILTERS: Record<string, [string, (t: Tower, r?: Line) => boolean]> = { aptas: ['Dá montagem', (t, r) => Boolean(r?.by.get(t.id)?.apt)], faltam: ['Não dá montagem', (t, r) => !r?.by.get(t.id)?.apt], pendencia: ['Sem cálculo', (t) => t.status !== 'calculated'], atencao: ['Com aviso da engenharia', (t) => t.issues > 0] };
+export function useTowerFilter(rows: Tower[] | undefined, r?: Line) {
   const [params] = useSearchParams();
   const [q, setQ] = useState(''); const [type, setType] = useState(''); const [f, setF] = useState(params.get('filtro') ?? '');
   const types = useMemo(() => [...new Set((rows ?? []).map((t) => t.type))].sort(), [rows]);
@@ -35,7 +36,7 @@ export function useTowerFilter(rows: Tower[] | undefined, r?: Cross) {
 export function volumeCols(): Col<Volume>[] {
   return [{ key: 'label', label: 'Volume', value: (v) => shortVolume(v.label) }, { key: 'type', label: 'Tipo', value: (v) => v.type }, { key: 'group', label: 'Grupo', value: (v) => v.group }, { key: 'weight', label: 'Peso unitário', value: (v) => v.weight, num: true, render: (v) => kg(v.weight) },
     { key: 'needed', label: 'Necessário', value: (v) => v.needed, num: true }, { key: 'received', label: 'Recebido', value: (v) => v.received, num: true }, { key: 'missing', label: 'Falta', value: (v) => Math.max(0, v.needed - v.received), num: true, render: (v) => { const n = Math.max(0, v.needed - v.received); return n ? <strong className="text-amber-800">{num(n)}</strong> : '0'; } },
-    { key: 'free', label: 'Livre', value: (v) => v.free, num: true }, { key: 'reserved', label: 'Reservado', value: (v) => v.reserved, num: true }, { key: 'shipped', label: 'Expedido', value: (v) => v.shipped, num: true }];
+    { key: 'free', label: 'Livre', value: (v) => v.free, num: true }, { key: 'reserved', label: 'Reservado', value: (v) => v.reserved, num: true }, { key: 'transit', label: 'Em trânsito', value: (v) => v.shipped - v.delivered, num: true }, { key: 'site', label: 'No canteiro', value: (v) => v.delivered - v.consumed, num: true }, { key: 'consumed', label: 'Consumido', value: (v) => v.consumed, num: true }];
 }
 function Volumes({ p }: { p: Project }) {
   const { data, isLoading, error, refetch } = useVolumes(p.id);
@@ -67,6 +68,12 @@ function Rules({ p }: { p: Project }) {
       return <tr key={x.id}><td className="td font-semibold">{x.code}</td><td className="td">{FAMILY[x.family]}</td><td className="td">{num(x.towers)}</td><td className="td">{num(x.calculated)}</td><td className="td">{mx ? <Badge color="green">{mx.revision}</Badge> : <Badge color="red">Falta</Badge>}</td><td className="td">{mast ? <Badge color="amber">Falta altura do mastro</Badge> : wait ? <Badge color="amber">Aguardando aprovação</Badge> : x.rules?.length ? <Badge color="green">Aprovadas</Badge> : ''}</td><td className="td text-right"><Button variant={wait || mast ? 'primary' : 'secondary'} onClick={() => setOpen(x.id)}>{wait || mast ? 'Revisar regras' : 'Ver regras'}</Button></td></tr>; })}</tbody></table></div></State></div>
     {t && <TypeRules key={t.id} t={t} p={p} onClose={() => setOpen(null)} />}</>;
 }
+/** Larguras do tipo, tiradas do desenho da fábrica. Só mudam o desenho 3D, nunca o cálculo. */
+function ShapeForm({ t, p, can }: { t: TowerType; p: Project; can: boolean }) {
+  const saved = useLine(p.id).types.find((x) => x.type === t.code)?.shape ?? {}; const fields = SHAPE_FIELDS[t.family === 'guyed' ? 'guyed' : 'self_supporting']; const [f, setF] = useState<Partial<Record<keyof Shape, string>>>({}); const { notify } = useFeedback(); const value = (k: keyof Shape) => f[k] ?? (saved[k] == null ? '' : num(saved[k]!));
+  const save = useSave(() => rpc('set_tower_shape', { p_type: t.id, p_shape: Object.fromEntries(fields.flatMap(([k]) => { const v = parseDecimal(value(k)); return v ? [[k, Number(v)]] : []; })) }), ['ops']);
+  return <form className="mt-6 pt-4 border-t border-line" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined, { onSuccess: () => notify('Medidas do desenho salvas.') }); }}><h3 className="font-semibold">Medidas para o modelo 3D</h3><p className="text-muted mb-3">Copie do desenho da fábrica. Não entram no cálculo de material.</p><FormError error={save.error} /><div className="grid sm:grid-cols-3 gap-3 items-end">{fields.map(([k, l]) => <Field key={k} label={l}>{(id) => <input id={id} disabled={!can} inputMode="decimal" className="input" value={value(k)} onChange={(e) => setF({ ...f, [k]: e.target.value })} />}</Field>)}</div>{can && <Button type="submit" className="mt-3" busy={save.isPending} disabled={fields.some(([k]) => parseDecimal(value(k)) === null)}>Salvar medidas</Button>}</form>;
+}
 function TypeRules({ t, p, onClose }: { t: TowerType; p: Project; onClose: () => void }) {
   const can = useCan()('engineering.approve', p.id);
   const { notify, confirm } = useFeedback();
@@ -84,6 +91,7 @@ function TypeRules({ t, p, onClose }: { t: TowerType; p: Project; onClose: () =>
       {can && <Button busy={act.isPending} disabled={parseDecimal(mast) === null} onClick={() => run('set_tower_type', { p_type: t.id, p_family: family, p_mast_base: family === 'guyed' && mast ? Number(parseDecimal(mast)) : null }, 'Parâmetros salvos.')}>Salvar parâmetros</Button>}</div>
     {!t.configurations ? <p className="text-muted">Aprove a matriz de embalagem do tipo {t.code} para o sistema sugerir as regras.</p> : <table className="w-full"><thead><tr>{['Quando a torre tem', 'Entra a configuração', 'Quantidade', 'Situação', ''].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead><tbody>{groups.map(([k, rs]) => { const [f, v, c, q] = k.split('|'); return <tr key={k}><td className="td">{f}{v && ` de ${num(Number(v))} m`}</td><td className="td">{c}</td><td className="td">{q}</td><td className="td"><Badge color={rs.every((r) => r.approved) ? 'green' : 'amber'}>{rs.every((r) => r.approved) ? 'Aprovada' : 'Sugerida'}</Badge></td>
       <td className="td text-right">{can && rs.length === 1 && <Button variant="ghost" aria-label={`Excluir regra ${f} ${c}`} onClick={async () => { if (await confirm('Excluir esta regra?', 'As torres que dependem dela ficam com pendência até haver outra regra.', 'Excluir')) run('delete_rule', { p_rule: rs[0].id }, 'Regra excluída.'); }}><Trash2 size={15} /></Button>}</td></tr>; })}{!groups.length && <tr><td colSpan={5} className="td text-muted">Nenhuma regra. {t.family === 'guyed' && t.mast_base == null && 'Informe a altura do mastro sem extensão.'}</td></tr>}</tbody></table>}
+    {t.family !== 'other' && <ShapeForm t={t} p={p} can={can} />}
     {can && t.configurations && <form className="mt-6 pt-4 border-t border-line" onSubmit={(e) => { e.preventDefault(); run('save_rule', { p_type: t.id, p_field: n.field, p_value: n.field === 'always' ? null : Number(parseDecimal(n.value)), p_configuration: n.configuration, p_multiplier: Number(n.multiplier) }, 'Regra salva.'); }}><h3 className="font-semibold mb-3">Criar ou alterar regra</h3><div className="grid sm:grid-cols-[1fr_90px_2fr_90px_auto] gap-3 items-end">
       <Field label="Campo">{(id) => <select id={id} className="input" value={n.field} onChange={(e) => setN({ ...n, field: e.target.value })}>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>}</Field>
       <Field label="Medida">{(id) => <input id={id} className="input" disabled={n.field === 'always'} required={n.field !== 'always'} inputMode="decimal" value={n.value} onChange={(e) => setN({ ...n, value: e.target.value })} />}</Field>

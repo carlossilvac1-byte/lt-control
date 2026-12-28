@@ -1,46 +1,48 @@
 import { useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Boxes, Cuboid, FileBarChart, FolderCog, HardHat, LayoutDashboard, LogOut, Menu, PackageCheck, Search, Settings, TowerControl, Truck, type LucideIcon,
+  Boxes, Cuboid, FileBarChart, HardHat, LayoutDashboard, LogOut, Menu, PackageCheck, Search, Settings, TowerControl, Truck, type LucideIcon,
 } from 'lucide-react';
 import { plain } from '../lib/format';
+import { useTowers } from '../lib/ops';
 import { useCurrentProject, useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import { Boundary } from './Boundary';
 import { Modal } from './ui';
 
-export type Module = { path: string; label: string; icon: LucideIcon; admin?: boolean };
+export type Module = { path: string; label: string; icon: LucideIcon };
 export const MODULES: Module[] = [
-  { path: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { path: '/projetos', label: 'Projetos e Engenharia', icon: FolderCog },
+  { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { path: '/ambiente', label: 'Ambiente Integrado', icon: Cuboid },
   { path: '/composicao', label: 'Composição de Torres', icon: TowerControl },
-  { path: '/operacao', label: 'Operação Logística', icon: PackageCheck },
+  { path: '/recebimento', label: 'Recebimento', icon: PackageCheck },
+  { path: '/expedicao', label: 'Saída e Expedição', icon: Truck },
   { path: '/estoque', label: 'Estoque e Pátio', icon: Boxes },
-  { path: '/expedicao', label: 'Expedição e Transporte', icon: Truck },
   { path: '/montagem', label: 'Montagem', icon: HardHat },
-  { path: '/ambiente-3d', label: 'Ambiente 3D/4D', icon: Cuboid },
   { path: '/relatorios', label: 'Relatórios', icon: FileBarChart },
-  { path: '/administracao', label: 'Administração', icon: Settings, admin: true },
+  { path: '/administracao', label: 'Administração', icon: Settings },
 ];
 
 function QuickSearch({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState('');
-  const { projects, select } = useCurrentProject();
-  const { data: me } = useMe();
+  const { project, projects, select } = useCurrentProject();
+  const { data: towers = [] } = useTowers(project?.id);
   const go = useNavigate();
   const items = useMemo(() => {
+    const text = plain(q.trim()); const numbers = text ? towers.filter((t) => plain(t.number).startsWith(text)).slice(0, 5) : [];
     const all = [
+      ...numbers.map((t) => ({ key: t.id, label: `Torre ${t.number}`, kind: t.type, text: t.number, run: () => go(`/ambiente?torre=${t.id}`) })),
       ...projects.map((p) => ({ key: p.id, label: `${p.code} · ${p.name}`, kind: 'Projeto', text: [p.code, p.name, p.line_name, ...p.lots.map((l) => l.code)].join(' '),
-        run: () => { select(p.id); go(`/projetos?id=${p.id}`); } })),
-      ...MODULES.filter((m) => !m.admin || me?.is_admin).map((m) => ({ key: m.path, label: m.label, kind: 'Módulo', text: m.label, run: () => go(m.path) })),
+        run: () => { select(p.id); go(`/administracao/projetos?id=${p.id}`); } })),
+      ...MODULES.map((m) => ({ key: m.path, label: m.label, kind: 'Módulo', text: m.label, run: () => go(m.path) })),
     ];
-    return all.filter((i) => plain(i.text).includes(plain(q.trim()))).slice(0, 8);
-  }, [q, projects, me, go, select]);
+    return [...all.filter((i) => plain(i.text).includes(text)).slice(0, 8), ...(text.length > 1 && project ? [{ key: 'stock', label: `Localizar “${q.trim()}” no estoque`, kind: 'Material', text, run: () => go(`/estoque/volumes?q=${encodeURIComponent(q.trim())}`) }] : [])];
+  }, [q, towers, project, projects, go, select]);
   const [at, setAt] = useState(0);
   const pick = (i: number) => { items[i]?.run(); onClose(); };
   return (
     <Modal title="Pesquisa rápida" onClose={onClose}>
-      <input autoFocus className="input" aria-label="Pesquisar projeto, lote ou módulo" placeholder="Projeto, lote ou módulo" value={q}
+      <input autoFocus className="input" aria-label="Pesquisar torre, material, projeto ou módulo" placeholder="Torre, material, projeto ou módulo" value={q}
         onChange={(e) => { setQ(e.target.value); setAt(0); }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(a + 1, items.length - 1)); }
@@ -76,8 +78,8 @@ export function Layout() {
       <aside className={`fixed inset-y-0 left-0 z-30 w-64 bg-navy text-slate-300 flex flex-col transition-transform lg:translate-x-0 ${menu ? '' : '-translate-x-full max-lg:invisible'}`}>
         <div className="h-14 px-4 flex items-center gap-2.5 text-white text-lg font-semibold"><img src="./icone.svg" alt="" className="size-8" />LT Control</div>
         <nav aria-label="Módulos" className="grow overflow-y-auto py-2">
-          {MODULES.filter((m) => !m.admin || me?.is_admin).map(({ path, label, icon: Icon }) => (
-            <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenu(false)}
+          {MODULES.map(({ path, label, icon: Icon }) => (
+            <NavLink key={path} to={path} onClick={() => setMenu(false)}
               className={({ isActive }) => `flex items-center gap-3 mx-2 px-3 h-10 rounded whitespace-nowrap ${isActive ? 'bg-petrol text-white font-semibold' : 'hover:bg-white/5 hover:text-white'}`}>
               <Icon size={17} strokeWidth={1.75} />{label}
             </NavLink>
@@ -100,7 +102,7 @@ export function Layout() {
           <Search size={15} /><span className="max-sm:sr-only">Pesquisar</span><kbd className="max-md:hidden font-sans text-muted">Ctrl K</kbd>
         </button>
       </header>
-      <main className="p-4 lg:p-6 max-w-[1600px]"><Boundary key={pathname}><Outlet /></Boundary></main>
+      <main className={pathname.startsWith('/ambiente') ? '' : 'p-4 lg:p-6 max-w-[1600px]'}><Boundary key={pathname.startsWith('/ambiente') ? 'ambiente' : pathname}><Outlet /></Boundary></main>
       {search && <QuickSearch onClose={() => setSearch(false)} />}
     </div>
   );

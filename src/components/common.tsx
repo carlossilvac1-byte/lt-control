@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import { Paperclip } from 'lucide-react';
 import { message } from '../lib/errors';
 import { openFile, type FileRef } from '../lib/ops';
-import { useCurrentProject } from '../lib/session';
+import { useCurrentProject, useMe } from '../lib/session';
 import type { Project } from '../lib/types';
 import { State, useFeedback } from './ui';
 
@@ -14,7 +14,8 @@ export const Tabs = ({ base, items }: { base: string; items: [string, string][] 
 /** Telas de operação dependem de um projeto aberto. */
 export function WithProject({ children }: { children: (p: Project) => ReactNode }) {
   const { project, loading, error } = useCurrentProject();
-  if (!project) return <State loading={loading} error={error} empty="Abra ou cadastre um projeto para usar este módulo." />;
+  const { data: me } = useMe();
+  if (!project) return <div className="panel m-4 lg:m-6"><State loading={loading} error={error} empty={me?.is_admin ? <><p className="mb-3">Nenhum projeto cadastrado.</p><Link to="/administracao/projetos?novo=1" className="font-semibold text-brand-dark">Cadastrar o primeiro projeto</Link></> : 'Você ainda não está vinculado a nenhum projeto. Peça ao administrador para definir o seu perfil.'} /></div>;
   return children(project);
 }
 export function Files({ files }: { files: FileRef[] | null }) {
@@ -42,4 +43,5 @@ export const m = (v: number | null | undefined) => (v == null ? '' : `${Number(v
 export const kg = (v: number | null | undefined) => (v == null ? '' : `${Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} kg`);
 export const ton = (v: number) => `${(v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} t`;
 export const shortVolume = (label: string) => label.replace(/^EMB \S+ \((.*)\) \(VOL\.(\d+\/\d+)\)$/, '$1 · vol. $2');
-export const STATE: Record<string, [string, 'slate' | 'teal' | 'blue' | 'amber' | 'red' | 'green' | 'violet']> = { received: ['Recebido', 'amber'], stored: ['Armazenado', 'teal'], picked: ['Separado', 'blue'], shipped: ['Em trânsito', 'violet'], delivered: ['Entregue', 'green'], returned: ['Devolvido', 'amber'], written_off: ['Baixado', 'slate'] };
+export const STATE: Record<string, [string, 'slate' | 'teal' | 'blue' | 'amber' | 'red' | 'green' | 'violet']> = { received: ['Recebido', 'amber'], stored: ['Armazenado', 'teal'], picked: ['Separado', 'blue'], shipped: ['Em trânsito', 'violet'], delivered: ['No canteiro', 'green'], consumed: ['Consumido', 'slate'], returned: ['Devolvido', 'amber'], written_off: ['Baixado', 'slate'] };
+export const KIND: Record<string, string> = { cable: 'Cabos', insulator: 'Isoladores', fastener: 'Fixadores', steel: 'Ferragem', stub: 'Stubs' };

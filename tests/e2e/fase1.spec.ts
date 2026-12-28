@@ -70,7 +70,7 @@ test('administrador cadastra projeto com lotes, empresas e responsável', async 
 });
 
 test('edição simultânea não sobrescreve a de outra pessoa', async ({ page }) => {
-  await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Projetos e Engenharia' }).click();
+  await login(page, 'admin@exemplo.test'); await page.getByRole('link', { name: 'Administração' }).click(); await page.getByRole('link', { name: 'Projetos' }).click();
   await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await page.getByRole('button', { name: 'Editar' }).click();
   await sql("update public.projects set notes='alterado por outra pessoa' where true");
   await page.getByLabel('Nome do projeto').fill('Nome conflitante'); await page.getByRole('button', { name: 'Salvar projeto' }).click();
@@ -107,12 +107,11 @@ test('administração: acesso, permissões, listas e auditoria', async ({ page }
 test('operador vê só o seu projeto e só o que o perfil permite', async ({ page }) => {
   await login(page, 'operador@exemplo.test');
   await expect(page.getByLabel('Projeto aberto').locator('option')).toHaveCount(1);
-  await expect(page.getByRole('link', { name: 'Administração' })).toHaveCount(0);
-  await page.goto('/#/administracao'); await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-  await page.getByRole('link', { name: 'Projetos e Engenharia' }).click(); await expect(page.getByRole('button', { name: 'Novo projeto' })).toHaveCount(0);
+  await page.goto('/#/administracao'); await expect(page.getByRole('heading', { name: 'Administração' })).toBeVisible(); await expect(page.getByRole('link', { name: 'Usuários' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Administração' }).click(); await expect(page.getByRole('button', { name: 'Novo projeto' })).toHaveCount(0);
   await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await expect(page.getByRole('button', { name: 'Editar' })).toBeVisible(); // permissão concedida no teste anterior
   await page.getByRole('button', { name: 'Fechar' }).click();
-  await page.keyboard.press('Control+k'); await page.getByLabel('Pesquisar projeto').fill('relat'); await shot(page, '10-pesquisa'); await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+k'); await page.getByLabel('Pesquisar torre').fill('relat'); await shot(page, '10-pesquisa'); await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Relatórios' })).toBeVisible();
   await sql("update public.users_profiles set status='blocked' where email='operador@exemplo.test'"); await page.reload();
   await expect(page.getByRole('heading', { name: 'Acesso bloqueado' })).toBeVisible();
@@ -121,8 +120,8 @@ test('operador vê só o seu projeto e só o que o perfil permite', async ({ pag
 test('celular e tablet: menu recolhido e sem rolagem lateral da página', async ({ page }) => {
   for (const [w, h] of [[390, 844], [820, 1180]]) {
     await page.setViewportSize({ width: w, height: h }); await page.context().clearCookies(); await page.goto('/'); await page.evaluate(() => localStorage.clear()); await page.reload();
-    await login(page, 'admin@exemplo.test'); await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'composicao/montaveis', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'expedicao', 'montagem', 'ambiente-3d', 'ambiente-3d/torres', 'ambiente-3d/patio', 'relatorios']) {
+    await login(page, 'admin@exemplo.test'); await expect(page.getByRole('heading', { name: 'Ambiente Integrado' })).toBeVisible();
+    for (const r of ['', 'projetos', 'projetos?novo=1', 'administracao', 'administracao/perfis', 'administracao/auditoria', 'projetos/lista', 'projetos/matrizes', 'composicao', 'composicao/regras', 'dashboard', 'operacao', 'operacao/notas', 'operacao/stubs', 'estoque', 'estoque/locais', 'expedicao', 'montagem', 'ambiente/3d', 'ambiente/grade', 'estoque/patio', 'estoque/volumes', 'relatorios']) {
       await page.goto(`/#/${r}`); await page.waitForTimeout(300);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${r} em ${w}px`).toBe(true);
       if (w === 390 && r === 'projetos?novo=1') { await shot(page, '11-celular-form'); await page.getByRole('button', { name: 'Cancelar' }).click(); }

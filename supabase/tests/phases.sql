@@ -133,11 +133,61 @@ reset role; update public.tower_types set composition_params = composition_param
 select t.falha('estaiada só é liberada com a altura do mastro', format($$select public.prepare_type('%s','EE',null)$$,:'p1'), 'altura do mastro');
 select public.prepare_type(:'p1','ee',25.5) r9 \gset
 select t.ok('um passo aprova matriz, mastro e regras', (:'r9')::jsonb @> '{"blocked":0}' and not exists (select 1 from public.composition_rules r join public.tower_types x on x.id=r.tower_type_id where x.code='EE' and x.project_id=:'p1' and r.approved_at is null) and (select count(*) from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id=r.matrix_id join public.tower_types x on x.id=m.tower_type_id where x.code='EE' and x.project_id=:'p1' and r.status='effective')=1);
+-- motor de aptidão: calculado pelo banco a cada gravação, sem volume contado duas vezes
+reset role;
+create function t.coerente(p uuid) returns boolean language plpgsql as $$
+declare ok boolean;
+begin
+  -- alocado nunca passa do livre; apta só com tudo destinado; consolidado igual à soma dos volumes individuais
+  select not exists (select 1 from (select x->>0 v, sum((x->>3)::int) n from public.tower_aptitude a, jsonb_array_elements(a.alloc) x where a.project_id=p group by 1) z where n > (select count(*) from public.volume_labels l where l.packaging_volume_id=z.v::uuid and l.state in ('received','stored') and l.divergence is null and l.inner_check<>'divergent' and l.tower_id is null and not exists (select 1 from public.inventory_reservations r where r.volume_label_id=l.id and r.released_at is null)))
+     and not exists (select 1 from public.tower_aptitude a where a.project_id=p and a.apt <> (a.needed = a.allocated))
+     and not exists (select 1 from jsonb_array_elements(public.stock_summary(p)) x where (x->>'received')::numeric <> (x->>'free')::numeric+(x->>'reserved')::numeric+(x->>'divergent')::numeric+(x->>'transit')::numeric+(x->>'site')::numeric+(x->>'consumed')::numeric or (x->>'balance')::numeric <> (x->>'free')::numeric+(x->>'reserved')::numeric+(x->>'divergent')::numeric)
+     and (select sum((x->>'received')::numeric) from jsonb_array_elements(public.stock_summary(p)) x) = (select sum(quantity) from public.volume_labels where project_id=p and state<>'written_off') into ok;
+  return ok;
+end $$;
+create function t.sit(p uuid, n text) returns jsonb language sql as $$ select x from jsonb_array_elements(public.line_status(p)->'towers') x join public.towers w on w.id=(x->>'id')::uuid where w.number=n and w.project_id=p $$;
+set role authenticated;
+-- lançamento e baixa em transações próprias: o cálculo roda no fim de cada uma
+select public.register_entries(jsonb_build_object('id',gen_random_uuid(),'project_id',:'p1','kind','steel','received_on',current_date-3,'invoice','M1','lines',jsonb_build_array(jsonb_build_object('volume_id',:'vb1','quantity',3),jsonb_build_object('volume_id',:'vp','quantity',20))));
+select public.register_entries(jsonb_build_object('id',gen_random_uuid(),'project_id',:'p1','kind','steel','received_on',current_date-2,'invoice','M2','lines',jsonb_build_array(jsonb_build_object('volume_id',:'vb2','quantity',3))));
+select t.ok('entrada torna a torre apta sem nenhuma ação', t.sit(:'p1','1/2') @> '{"s":"apt","apt":true,"lack":[]}');
+select t.ok('data de disponibilidade é a do último volume recebido que a atende', (t.sit(:'p1','1/2')->>'ready_on')::date >= current_date-3);
+select t.ok('alocação e saldos coerentes após a entrada', t.coerente(:'p1'));
+select x->>'id' lx from jsonb_array_elements(public.search_labels(:'p1',jsonb_build_object('volume',:'vb2','view','free'))->'rows') x limit 1 \gset
+reset role; create temp table livre as select l.id from public.volume_labels l where l.packaging_volume_id=:'vb2' and l.state in ('received','stored') and not exists (select 1 from public.inventory_reservations r where r.volume_label_id=l.id and r.released_at is null); grant select on livre to authenticated; set role authenticated;
+select count(public.adjust_volume(id,'write_off',null,null,'teste')) from livre;
+select t.ok('baixa do volume tira a aptidão e diz o que impede', t.sit(:'p1','1/2') @> '{"s":"pending","apt":false,"lack":[["base",null,1,true]]}');
+select t.ok('material que mais impede aparece no consolidado', public.line_status(:'p1')->'gaps' @> jsonb_build_array(jsonb_build_object('volume_id',:'vb2','missing',1,'blocks',1)));
+select count(public.adjust_volume(id,'restore',null,null,'teste')) from livre;
+select t.ok('estorno devolve a aptidão', t.sit(:'p1','1/2') @> '{"s":"apt"}' and t.coerente(:'p1'));
+-- reserva, saída, chegada ao canteiro e consumo são etapas diferentes
+select gen_random_uuid() s9 \gset
+select public.save_shipment(jsonb_build_object('id',:'s9','project_id',:'p1','destination','Canteiro 1','plate','AAA0A00','lines',(select jsonb_agg(jsonb_build_object('volume_id',x->>'id','tower_id',:'t12','quantity',(x->>'needed')::int-(select coalesce(sum((y->>'held')::int),0) from jsonb_array_elements(public.tower_materials(:'t12')->'volumes') y where y->>'id'=x->>'id' and y->'places' @> '[["Em trânsito"]]'))) from jsonb_array_elements(public.tower_materials(:'t12')->'volumes') x)));
+select t.ok('separado para a torre: segue apta e reservado', t.sit(:'p1','1/2') @> '{"apt":true}' and t.coerente(:'p1'));
+select public.advance_shipment(:'s9',(select id from public.config_options where code='in_transit'),null,null);
+select t.ok('expedido não é consumido: só a torre 1/1, já concluída, tem consumo', (select sum((x->>'transit')::numeric)=6 and sum((x->>'consumed')::numeric)=6 from jsonb_array_elements(public.stock_summary(:'p1')) x where x->>'volume_id' in (:'vb1',:'vb2',:'vp')) and t.coerente(:'p1'));
+select public.advance_shipment(:'s9',(select id from public.config_options where code='delivered'),null,null);
+select t.ok('chegada ao canteiro fica no histórico da torre', public.tower_materials(:'t12')->'moves' @> '[{"kind":"delivery","n":6}]' and public.tower_materials(:'t12')->'volumes'->0->'places'->0->>0 = 'No canteiro');
+select public.release_tower(:'t12','ok');
+select public.record_assembly(jsonb_build_object('tower_id',:'t12','version',(select version from public.assembly_records where tower_id=:'t12'),'status_id',(select id from public.config_options where code='in_progress'),'progress',50,'started_on',current_date,'reference_date',current_date));
+select t.ok('em montagem', t.sit(:'p1','1/2') @> '{"s":"assembly"}');
+select public.record_assembly(jsonb_build_object('tower_id',:'t12','version',(select version from public.assembly_records where tower_id=:'t12'),'status_id',(select id from public.config_options where code='done'),'progress',100,'started_on',current_date,'finished_on',current_date,'reference_date',current_date));
+select t.ok('conclusão consome o material do canteiro', t.sit(:'p1','1/2') @> '{"s":"done"}' and public.tower_materials(:'t12')->'moves' @> '[{"kind":"consumption","n":6}]' and t.coerente(:'p1'));
+select t.falha('consumido não volta ao pátio por devolução', format($$select public.adjust_volume((select volume_label_id from public.shipment_items where shipment_id='%s' limit 1),'return',null,null,'x')$$,:'s9'), 'não saiu do pátio');
+select public.record_assembly(jsonb_build_object('tower_id',:'t12','version',(select version from public.assembly_records where tower_id=:'t12'),'status_id',(select id from public.config_options where code='in_progress'),'progress',90,'started_on',current_date,'reference_date',current_date));
+select t.ok('reabrir a montagem desfaz o consumo e mantém o registro', (select bool_and(l.state='delivered') from public.volume_labels l join public.shipment_items i on i.volume_label_id=l.id where i.shipment_id=:'s9') and t.coerente(:'p1'));
+select t.falha('só material no canteiro pode ser consumido', format($$select public.consume_volume((select id from public.volume_labels where project_id='%s' and state='received' limit 1),false,'')$$,:'p1'), 'recebido no canteiro');
+select t.ok('consulta individual acha por fornecedor, romaneio e material', (public.search_labels(:'p1','{"view":"site"}')->>'total')::int >= 6 and public.search_labels(:'p1','{}')->'rows'->0 ? 'supplier');
+select public.set_tower_shape((select id from public.tower_types where project_id=:'p1' and code='AA'),'{"base_m":8.5}');
+select t.falha('medida fora do limite é recusada', format($$select public.set_tower_shape((select id from public.tower_types where project_id='%s' and code='AA'),'{"base_m":900}')$$,:'p1'), '0,3 e 120');
+select t.falha('ninguém grava aptidão pela tela', $$update public.tower_aptitude set apt=true where true$$, 'permission denied');
 reset role;
 select t.como('eng@t'); set role authenticated;
 select t.ok('outro projeto: consultas voltam vazias', public.towers_overview(:'p1') is null and public.volumes_overview(:'p1') is null and public.search_labels(:'p1','{}') is null and public.tower_sheet(:'t11') is null);
 select t.ok('outro projeto: 3D, 4D e relatórios vazios', public.line_geometry(:'p1') is null and public.timeline(:'p1') is null and public.labels_report(:'p1',false) is null and public.movements_report(:'p1',null,null) is null and public.missing_items(:'p1') is null and public.assembly_report(:'p1') is null);
 select t.ok('outro projeto: lançamentos, saldo e stubs vazios', public.entries_overview(:'p1') is null and public.stock_items(:'p1') is null and public.stubs_overview(:'p1') is null and public.entry_keys(:'p1') is null and not exists (select 1 from public.stub_items) and not exists (select 1 from public.item_codes));
+select t.ok('outro projeto: aptidão, estoque e materiais vazios', public.line_status(:'p1') is null and public.stock_summary(:'p1') is null and public.tower_materials(:'t11') is null and not exists (select 1 from public.tower_aptitude));
+select t.falha('outro projeto: não muda a posição da linha', format($$select public.set_project_crs('%s',31983)$$,:'p1'), 'não permite');
 select t.ok('outro projeto: montáveis e espera vazios', public.assembly_potential(:'p1') is null and not exists (select 1 from public.pending_entries));
 select t.falha('outro projeto: não libera tipo', format($$select public.prepare_type('%s','AA',null)$$,:'p1'), 'não permite');
 select t.falha('outro projeto: não guarda linhas em espera', format($$select public.save_pending_entries('%s','[]')$$,:'p1'), 'não permite');

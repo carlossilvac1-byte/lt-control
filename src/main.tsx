@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { HashRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import './index.css';
 import { Layout } from './components/Layout';
@@ -10,16 +10,19 @@ import { Admin } from './features/admin';
 import { Assembly } from './features/assembly';
 import { Composition } from './features/composition';
 import { Dashboard } from './features/dashboard';
-import { ProjectsModule } from './features/projects';
+import { Integrated } from './features/integrated';
 import { Receiving } from './features/receiving';
 import { Reports } from './features/reports';
 import { Shipping } from './features/shipping';
 import { Stock } from './features/stock';
-import { Twin } from './features/twin';
 import { AuthProvider, ProjectProvider, useAuth, useMe } from './lib/session';
 import { isConfigured } from './lib/supabase';
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } });
+
+/** Endereços da organização anterior continuam valendo, para favoritos e links já enviados. */
+const MOVED: Record<string, (tab: string) => string> = { projetos: (t) => (t ? `/composicao/${t}` : '/administracao/projetos'), operacao: (t) => `/recebimento${t && `/${t}`}`, 'ambiente-3d': (t) => (t === 'patio' ? '/estoque/patio' : t === 'torres' ? '/ambiente/3d' : '/ambiente') };
+function Moved({ from }: { from: string }) { const { tab = '' } = useParams(); const { search } = useLocation(); return <Navigate to={`${MOVED[from](tab)}${search}`} replace />; }
 
 function App() {
   const { loading, session, recovering } = useAuth();
@@ -33,15 +36,16 @@ function App() {
     <ProjectProvider>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<Dashboard />} />
-          <Route path="projetos/:tab?" element={<ProjectsModule />} />
+          <Route index element={<Navigate to="/ambiente" replace />} />
+          <Route path="ambiente/:tab?" element={<Integrated />} />
+          <Route path="dashboard" element={<Dashboard />} />
           <Route path="composicao/:tab?" element={<Composition />} />
-          <Route path="operacao/:tab?" element={<Receiving />} />
+          <Route path="recebimento/:tab?" element={<Receiving />} />
           <Route path="estoque/:tab?" element={<Stock />} />
           <Route path="expedicao" element={<Shipping />} />
           <Route path="montagem" element={<Assembly />} />
-          {me.data.is_admin && <Route path="administracao/:tab?" element={<Admin />} />}
-          <Route path="ambiente-3d/:tab?" element={<Twin />} />
+          <Route path="administracao/:tab?" element={<Admin />} />
+          {Object.keys(MOVED).map((from) => <Route key={from} path={`${from}/:tab?`} element={<Moved from={from} />} />)}
           <Route path="relatorios" element={<Reports />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

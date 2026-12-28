@@ -2,28 +2,30 @@ import { useDeferredValue, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Camera, Plus } from 'lucide-react';
 import { DataTable, type Col } from '../components/DataTable';
-import { STATE, Tabs, WithProject, kg, shortVolume } from '../components/common';
+import { KIND, STATE, Tabs, WithProject, kg, ton, shortVolume } from '../components/common';
 import { Badge, Button, Drawer, Field, FormError, Modal, PageTitle, State, useFeedback } from '../components/ui';
 import { useOptions, useSave } from '../lib/api';
-import { date, dateTime, num, qty as count } from '../lib/format';
+import { date, dateTime, num, plain, qty as count } from '../lib/format';
 import { rpc, useDetail, useLabels, useLocations, useTowers, useVolumes, type Label, type Location } from '../lib/ops';
+import { useStockSummary, type StockRow } from '../lib/logistics';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
-import { volumeCols } from './composition';
 import { Scanner } from './receiving';
+import { Yard } from './yard';
 
 export function Stock() {
   const { tab = '' } = useParams();
-  return <><PageTitle title="Estoque e Pátio" /><Tabs base="/estoque" items={[['', 'Volumes'], ['saldo', 'Saldo disponível'], ['locais', 'Locais do pátio']]} />
-    <WithProject>{(p) => tab === 'locais' ? <Locations key={p.id} p={p} /> : tab === 'saldo' ? <Balance key={p.id} p={p} /> : <div className="panel"><Labels key={p.id} p={p} /></div>}</WithProject></>;
+  const [params] = useSearchParams(); const units = tab === 'volumes' || params.has('filtro');
+  return <><PageTitle title="Estoque e Pátio" /><Tabs base="/estoque" items={[['', 'Por material'], ['volumes', 'Por volume'], ['locais', 'Locais do pátio'], ['patio', 'Pátio 3D']]} />
+    <WithProject>{(p) => tab === 'locais' ? <Locations key={p.id} p={p} /> : tab === 'patio' ? <Yard key={p.id} p={p} /> : units ? <div className="panel"><Labels key={`${p.id}${params.get('q') ?? ''}`} p={p} /></div> : <Balance key={p.id} p={p} />}</WithProject></>;
 }
 export const locationName = (l: Location, all: Location[]): string => { const parent = all.find((x) => x.id === l.parent_id); return `${parent ? `${locationName(parent, all.filter((x) => x.id !== l.id))} / ` : ''}${l.code}`; };
 export const locationOptions = (all: Location[]) => all.filter((l) => l.is_active).map((l) => ({ id: l.id, n: locationName(l, all) })).sort((a, b) => a.n.localeCompare(b.n, 'pt-BR', { numeric: true })).map((l) => <option key={l.id} value={l.id}>{l.n}</option>);
-const VIEWS: [string, string][] = [['', 'Todas as situações'], ['yard', 'No pátio'], ['free', 'Livres'], ['reserved', 'Reservados'], ['out', 'Expedidos e entregues'], ['no_location', 'Sem localização'], ['unidentified', 'Não identificados'], ['divergent', 'Com divergência']];
+const VIEWS: [string, string][] = [['', 'Todas as situações'], ['yard', 'No pátio'], ['free', 'Livres'], ['reserved', 'Reservados'], ['out', 'Saíram do pátio'], ['transit', 'Em trânsito'], ['site', 'No canteiro'], ['consumed', 'Consumidos'], ['no_location', 'Sem localização'], ['unidentified', 'Não identificados'], ['divergent', 'Com divergência']];
 
 export function Labels({ p, fixed }: { p: Project; fixed?: Record<string, string> }) {
   const [params] = useSearchParams();
-  const [f, setF] = useState({ q: '', view: fixed ? '' : params.get('filtro') ?? 'yard', group: '', location: '' });
+  const [f, setF] = useState({ q: params.get('q') ?? '', view: fixed || params.has('q') ? '' : params.get('filtro') ?? 'yard', group: '', location: '' });
   const q = useDeferredValue(f.q);
   const { data, isLoading, error, refetch } = useLabels(p.id, { ...f, q, ...fixed });
   const { data: options = [] } = useOptions(); const { data: locations = [] } = useLocations(p.id);
@@ -33,11 +35,11 @@ export function Labels({ p, fixed }: { p: Project; fixed?: Record<string, string
   const cols = useMemo<Col<Label>[]>(() => [{ key: 'code', label: 'Etiqueta', value: (l) => l.code }, { key: 'vol', label: 'Volume', value: (l) => (l.volume ? shortVolume(l.volume) : l.description || l.group), render: (l) => (l.volume ? shortVolume(l.volume) : l.description || l.group || <Badge color="red">Não identificado</Badge>) },
     { key: 'qty', label: 'Quantidade', value: (l) => (l.unit === 'VOL' ? '' : `${num(l.quantity)} ${l.unit}`) }, { key: 'w', label: 'Peso', value: (l) => l.weight, num: true, render: (l) => kg(l.weight) },
     { key: 'loc', label: 'Local', value: (l) => l.location, render: (l) => l.location ?? (['received', 'picked'].includes(l.state) ? <span className="text-amber-800">Sem local</span> : '') }, { key: 'tower', label: 'Torre', value: (l) => l.tower ?? l.destination },
-    { key: 'state', label: 'Situação', value: (l) => STATE[l.state][0], render: (l) => <span className="flex gap-1"><Badge color={STATE[l.state][1]}>{STATE[l.state][0]}</Badge>{(l.divergence || l.inner_check === 'divergent') && <Badge color="red">Divergência</Badge>}</span> }, { key: 'nf', label: 'NF', value: (l) => l.invoice }, { key: 'on', label: 'Recebido em', value: (l) => l.received_on, render: (l) => date(l.received_on) }], []);
+    { key: 'state', label: 'Situação', value: (l) => STATE[l.state][0], render: (l) => <span className="flex gap-1"><Badge color={STATE[l.state][1]}>{STATE[l.state][0]}</Badge>{(l.divergence || l.inner_check === 'divergent') && <Badge color="red">Divergência</Badge>}</span> }, { key: 'nf', label: 'NF', value: (l) => l.invoice }, { key: 'rom', label: 'Romaneio', value: (l) => l.romaneio }, { key: 'sup', label: 'Fornecedor', value: (l) => l.supplier }, { key: 'item', label: 'Código', slim: true, value: (l) => l.item_code }, { key: 'on', label: 'Recebido em', value: (l) => l.received_on, render: (l) => date(l.received_on) }], []);
   const label = rows.find((l) => l.id === open);
   const ids = rows.filter((l) => sel.has(l.id)).map((l) => l.id);
   return <><div className="flex flex-wrap gap-3 p-3 border-b border-line items-center">
-      <div className="flex gap-1 grow max-w-md"><input className="input min-w-0" aria-label="Localizar volume" placeholder="Etiqueta, volume, torre, NF ou código da peça" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} /><Button aria-label="Ler etiqueta com a câmera" className="px-2!" onClick={() => setScan(true)}><Camera size={16} /></Button></div>
+      <div className="flex gap-1 grow max-w-md"><input className="input min-w-0" aria-label="Localizar volume" placeholder="Etiqueta, material, torre, NF, romaneio, fornecedor ou local" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} /><Button aria-label="Ler etiqueta com a câmera" className="px-2!" onClick={() => setScan(true)}><Camera size={16} /></Button></div>
       {!fixed && <><select className="input max-w-52" aria-label="Situação" value={f.view} onChange={(e) => setF({ ...f, view: e.target.value })}>{VIEWS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><select className="input max-w-44" aria-label="Grupo de material" value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })}><option value="">Todos os grupos</option>{options.filter((o) => o.domain === 'material_category').map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
         <select className="input max-w-44" aria-label="Local" value={f.location} onChange={(e) => setF({ ...f, location: e.target.value })}><option value="">Todos os locais</option>{locationOptions(locations)}</select></>}
       {ids.length > 0 && <div className="flex gap-2 ml-auto">{can('stock.move', p.id) && <Button variant="primary" onClick={() => setAct('move')}>Mover ({ids.length})</Button>}{can('stock.reserve', p.id) && <><Button onClick={() => setAct('reserve')}>Reservar</Button><Button onClick={() => setAct('release')}>Liberar reserva</Button></>}</div>}</div>
@@ -58,7 +60,7 @@ function Batch({ p, act, ids, onClose }: { p: Project; act: 'move' | 'reserve' |
 }
 
 type LSheet = { movements: { kind: string; at: string; by: string; from: string | null; to: string | null; tower: string | null; shipment: string | null; reason: string }[]; items: { material_id: string; code: string; description: string; length: number | null; expected: number; counted: number | null }[] };
-export const MOVE: Record<string, string> = { receipt: 'Recebimento', storage: 'Armazenamento', transfer: 'Transferência', picking: 'Separação', reservation: 'Reserva', reservation_release: 'Reserva liberada', shipment: 'Saída', return: 'Devolução', adjustment: 'Ajuste' };
+export const MOVE: Record<string, string> = { receipt: 'Recebimento', storage: 'Armazenamento', transfer: 'Transferência', picking: 'Separação', reservation: 'Reserva', reservation_release: 'Reserva liberada', shipment: 'Saída', delivery: 'Chegada ao canteiro', consumption: 'Consumo', return: 'Devolução', adjustment: 'Ajuste' };
 function LabelSheet({ l, p, onClose }: { l: Label; p: Project; onClose: () => void }) {
   const { data, isLoading, error } = useDetail<LSheet>('label_sheet', { p_label: l.id });
   const can = useCan();
@@ -80,10 +82,10 @@ function Check({ l, items, onClose }: { l: Label; items: LSheet['items']; onClos
 }
 function Adjust({ l, p, onClose }: { l: Label; p: Project; onClose: () => void }) {
   const { data: locations = [] } = useLocations(p.id);
-  const list = ([['write_off', 'Dar baixa no volume', ['received', 'stored', 'picked']], ['quantity', 'Corrigir a quantidade', ['received', 'stored', 'picked']], ['return', 'Registrar devolução ao pátio', ['shipped', 'delivered']], ['restore', 'Estornar a baixa', ['written_off']]] as [string, string, string[]][]).filter(([k, , s]) => s.includes(l.state) && (k !== 'quantity' || l.unit !== 'VOL'));
+  const list = ([['write_off', 'Dar baixa no volume', ['received', 'stored', 'picked']], ['quantity', 'Corrigir a quantidade', ['received', 'stored', 'picked']], ['return', 'Registrar devolução ao pátio', ['shipped', 'delivered']], ['consume', 'Registrar consumo', ['delivered']], ['undo_consume', 'Estornar o consumo', ['consumed']], ['restore', 'Estornar a baixa', ['written_off']]] as [string, string, string[]][]).filter(([k, , s]) => s.includes(l.state) && (k !== 'quantity' || l.unit !== 'VOL'));
   const [a, setA] = useState(list[0]?.[0] ?? ''); const [qty, setQty] = useState(String(l.quantity)); const [to, setTo] = useState(''); const [reason, setReason] = useState('');
   const { notify } = useFeedback();
-  const save = useSave(() => rpc('adjust_volume', { p_label: l.id, p_action: a, p_quantity: a === 'quantity' ? Number(qty.replace(',', '.')) : null, p_to: to || null, p_reason: reason }), ['ops']);
+  const save = useSave(() => a === 'consume' || a === 'undo_consume' ? rpc('consume_volume', { p_label: l.id, p_undo: a !== 'consume', p_reason: reason }) : rpc('adjust_volume', { p_label: l.id, p_action: a, p_quantity: a === 'quantity' ? Number(qty.replace(',', '.')) : null, p_to: to || null, p_reason: reason }), ['ops']);
   return <Modal title={`Ajustar ${l.code}`} width="460px" onClose={onClose} footer={<><Button onClick={onClose}>Cancelar</Button><Button variant="primary" type="submit" form="adjust" busy={save.isPending}>Lançar ajuste</Button></>}><form id="adjust" className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined, { onSuccess: () => { notify('Ajuste lançado.'); onClose(); } }); }}><FormError error={save.error} /><p className="text-muted">O lançamento original é mantido. O ajuste entra no histórico com o seu nome.</p>
     <Field label="Ajuste">{(id) => <select id={id} className="input" value={a} onChange={(e) => setA(e.target.value)}>{list.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>}</Field>{a === 'quantity' && <Field label={`Quantidade contada (${l.unit})`}>{(id) => <input id={id} inputMode="decimal" required className="input" value={qty} onChange={(e) => setQty(e.target.value)} />}</Field>}{['return', 'restore'].includes(a) && <Field label="Local no pátio">{(id) => <select id={id} className="input" value={to} onChange={(e) => setTo(e.target.value)}><option value="">Definir depois</option>{locationOptions(locations)}</select>}</Field>}
     <Field label="Justificativa">{(id) => <textarea id={id} rows={2} required className="input" value={reason} onChange={(e) => setReason(e.target.value)} />}</Field></form></Modal>;
@@ -99,11 +101,14 @@ function Identify({ l, p, onClose }: { l: Label; p: Project; onClose: () => void
     <Field label="Justificativa" hint="Encerra a divergência registrada, se houver">{(id) => <textarea id={id} rows={2} required className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />}</Field></form></Modal>;
 }
 function Balance({ p }: { p: Project }) {
-  const { data, isLoading, error, refetch } = useVolumes(p.id);
-  const [type, setType] = useState('');
-  const cols = useMemo(() => volumeCols().filter((c) => !['needed', 'missing', 'received'].includes(c.key)), []);
-  const rows = (data ?? []).filter((v) => v.received > 0 && (!type || v.type === type));
-  return <><p className="text-muted mb-3">Livre é o que está no pátio, sem reserva e sem divergência.</p><div className="panel"><div className="p-3 border-b border-line"><select className="input max-w-44" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{[...new Set((data ?? []).map((v) => v.type))].map((t) => <option key={t}>{t}</option>)}</select></div><State loading={isLoading} error={error} retry={refetch}><DataTable rows={rows} cols={cols} exportName={`${p.code} saldo`} empty="Nenhum volume de torre recebido." footer={`${num(rows.reduce((a, v) => a + v.free, 0))} livres no pátio · ${num(rows.reduce((a, v) => a + v.reserved, 0))} reservados no pátio`} /></State></div></>;
+  const { data, isLoading, error, refetch } = useStockSummary(p.id); const [kind, setKind] = useState(''); const [type, setType] = useState(''); const [q, setQ] = useState(''); const [open, setOpen] = useState<StockRow | null>(null); const all = data ?? []; const text = plain(q.trim());
+  const rows = all.filter((r) => (!kind || r.kind === kind) && (!type || r.type === type) && (!text || plain([r.label, r.type, r.code, r.sap, r.group].join(' ')).includes(text))); const n = (key: keyof StockRow, label: string, hint?: string): Col<StockRow> => ({ key, label, num: true, slim: true, value: (r) => r[key], render: (r) => <span title={hint} className={Number(r[key]) ? (key === 'divergent' ? 'text-red-700 font-semibold' : key === 'free' ? 'font-semibold' : '') : 'text-muted'}>{num(Number(r[key]))}</span> });
+  const cols = useMemo<Col<StockRow>[]>(() => [{ key: 'label', label: 'Material', className: 'max-w-64', value: (r) => shortVolume(r.label) }, { key: 'type', label: 'Tipo', slim: true, value: (r) => r.type }, { key: 'code', label: 'Código', slim: true, value: (r) => r.sap ?? r.code }, { key: 'unit', slim: true, label: 'Un.', value: (r) => r.unit }, n('received', 'Recebido'), n('free', 'Disponível'), n('reserved', 'Reservado'), n('divergent', 'Divergente'), n('transit', 'Em trânsito'), n('site', 'No canteiro'), n('consumed', 'Consumido'), n('balance', 'No pátio'), { key: 'weight', label: 'Peso', num: true, slim: true, value: (r) => r.weight, render: (r) => (r.weight >= 1000 ? ton(r.weight) : kg(r.weight)) }], []); // eslint-disable-line react-hooks/exhaustive-deps
+  const kinds = [...new Set(all.map((r) => r.kind))];
+  return <div className="panel"><div className="flex flex-wrap gap-3 p-3 border-b border-line items-center"><input className="input max-w-72" aria-label="Localizar material" placeholder="Descrição, tipo ou código" value={q} onChange={(e) => setQ(e.target.value)} /><select className="input max-w-56" aria-label="Categoria" value={kind} onChange={(e) => setKind(e.target.value)}><option value="">Todas as categorias</option>{kinds.map((k) => <option key={k} value={k}>{KIND[k] ?? 'Outros'}</option>)}</select>
+      <select className="input max-w-44" aria-label="Tipo de torre" value={type} onChange={(e) => setType(e.target.value)}><option value="">Todos os tipos</option>{[...new Set(all.map((r) => r.type).filter(Boolean))].sort().map((t) => <option key={t}>{t}</option>)}</select><span className="ml-auto text-muted">Clique em um material para ver cada volume dele e onde está.</span></div>
+    <State loading={isLoading} error={error} retry={refetch}><DataTable rows={rows.map((r) => ({ ...r, id: r.key }))} cols={cols} onRow={(r) => setOpen(r)} exportName={`${p.code} estoque por material`} empty={all.length ? 'Nenhum material corresponde ao filtro.' : 'Nenhum material recebido.'} footer={`${count(rows.length, 'material', 'materiais')} · ${kg(rows.reduce((a, r) => a + r.weight, 0))} no pátio`} /></State>
+    {open && <Drawer title={shortVolume(open.label)} width="980px" onClose={() => setOpen(null)}><dl className="grid grid-cols-3 sm:grid-cols-7 gap-3 mb-4">{([['Recebido', open.received], ['Disponível', open.free], ['Reservado', open.reserved], ['Divergência', open.divergent], ['Em trânsito', open.transit], ['No canteiro', open.site], ['Consumido', open.consumed]] as const).map(([k, v]) => <div key={k}><dt className="text-muted">{k}</dt><dd className="text-base font-semibold">{num(v)}</dd></div>)}</dl><div className="-mx-5 border-t border-line"><Labels p={p} fixed={open.volume_id ? { volume: open.volume_id } : { item: open.key }} /></div></Drawer>}</div>;
 }
 
 // ------------------------------------------------------------ locais

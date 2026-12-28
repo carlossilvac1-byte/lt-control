@@ -4,7 +4,8 @@ import type { EntryRow, Kind, MatrixRef } from '../importers/entries';
 import { run } from './api';
 import { num } from './format';
 import { supabase } from './supabase';
-import { rpc, useTowers, type Shipment, type Volume } from './ops';
+import { rpc, type Shipment, type Volume } from './ops';
+import type { Color } from './types';
 
 export type Entry = { id: string; kind: Kind | 'other'; received_on: string; invoice: string; romaneio: string; supplier: string | null; volume: string | null; description: string; type: string | null; group: string | null; info: Record<string, string>; code: string; quantity: number; unit: string; unit_weight: number | null; weight: number | null; shipped: number; balance: number; divergent: boolean };
 export type StockItem = { key: string; kind: Kind; description: string; type: string | null; category: string | null; code: string | null; unit: string; reel: string | null; free: number; unit_weight: number | null; since: string; sap: string | null };
@@ -21,41 +22,38 @@ export const useStubs = (p: string) => use<Stubs>('stubs_overview', p);
 export type Stage = 'base' | 'extension' | 'leg' | 'mast' | 'pin' | 'other';
 /** Medida do kit: etapa, medida em metros e quantidade por torre. */
 export type Kit = [Stage, number | null, number];
-export type Potential = { volumes: [string, number, Stage, number | null][]; towers: [string, [number, number][], Kit[]][]; /** Pinos recebidos e necessários por torre, nos tipos estaiados com posição cadastrada. */ pins: Record<string, [number, number]>; types: { type: string; guyed: boolean; mast: boolean; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number }[] };
-export const usePotential = (p?: string) => useQuery({ queryKey: ['ops', 'assembly_potential', p], enabled: Boolean(p), queryFn: () => rpc<Potential>('assembly_potential', { p_project: p }), staleTime: 15_000 });
+/** O que falta por medida. "Impede" indica que nem o saldo do pátio atende; sem ele, há material, mas já destinado a outra torre. */
+export type Lack = [Stage, number | null, number, boolean];
+export type Situation = 'apt' | 'pending' | 'assembly' | 'done' | 'none';
+export type LineTower = { id: string; s: Situation; apt: boolean; need: number; have: number; kits: Kit[]; lack: Lack[]; first_on: string | null; ready_on: string | null };
+export type Gap = { type: string; volume_id: string | null; label: string; missing: number; towers: number; blocks: number; weight: number | null };
+export type TypeStep = { type: string; guyed: boolean; mast: boolean; shape: import('../three/tower').Shape | null; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number };
+type LineStatus = { towers: LineTower[]; gaps: Gap[]; types: TypeStep[]; updated_at: string | null };
+/** Cores fixas da situação operacional, iguais no mapa, no 3D, na grade, no painel e nos relatórios. */
+export const SITUATION: Record<Situation, { label: string; plural: string; hex: string; color: Color; help: string }> = {
+  apt: { label: 'Apta para montagem', plural: 'Aptas para montagem', hex: '#15803d', color: 'green', help: 'Todo o material da torre está disponível e destinado a ela.' },
+  pending: { label: 'Com pendência', plural: 'Com pendência', hex: '#dc2626', color: 'red', help: 'Já há material para a torre, mas falta algum volume.' },
+  assembly: { label: 'Em montagem', plural: 'Em montagem', hex: '#2563eb', color: 'blue', help: 'Montagem iniciada e apontada.' },
+  done: { label: 'Montagem concluída', plural: 'Montagem concluída', hex: '#7c3aed', color: 'violet', help: 'Conclusão apontada, com data.' },
+  none: { label: 'Não iniciada', plural: 'Não iniciadas', hex: '#94a3b8', color: 'slate', help: 'Sem material para a torre ou sem composição calculada.' } };
+export const SITUATIONS = Object.keys(SITUATION) as Situation[];
 export const loadPending = async (p: string) => (await run<{ data: EntryRow }[]>(supabase.from('pending_entries').select('data').eq('project_id', p).range(0, 4999))).map((x) => x.data);
 export const usePending = (p: string) => useQuery({ queryKey: ['ops', 'pending', p], queryFn: () => loadPending(p) });
 export const kitKey = (stage: string, measure: number | null) => `${stage}|${measure ?? ''}`;
 export const kitLabel = (stage: string, measure: number | null) => stage === 'base' ? 'TB' : stage === 'pin' ? 'PINO' : `${stage === 'extension' ? 'EXT' : stage === 'leg' ? 'P' : stage === 'mast' ? 'MASTRO' : 'OUTROS'}${measure == null ? '' : ` ${measure.toLocaleString('pt-BR', { minimumFractionDigits: 1 })}`}`;
-export type Lack = { key: string; label: string; volumes: { id: string; missing: number }[] };
-export type Fit = { kits: Kit[]; lack: Lack[] };
-/**
- * Cruza o necessário de cada torre com o recebido, na ordem da linha. A torre que fecha consome o saldo; a que não fecha
- * não consome nada e fica com a lista do que falta. O que já saiu para uma torre pertence a ela.
- */
-export function crossCheck(d: Potential, typeOf: Map<string, string>) {
-  const free = d.volumes.map((v) => v[1]), pins = new Map(Object.entries(d.pins).map(([k, v]) => [k, { free: v[0], per: v[1] }])), open = new Map<string, number>(), fits = new Map<string, Fit>(), short = new Map<string, Map<number, [number, number]>>(), order = ['base', 'pin', 'extension', 'mast', 'leg', 'other'];
-  for (const [id, miss, base] of [...d.towers.filter((t) => !t[1].length), ...d.towers.filter((t) => t[1].length)]) {
-    const type = typeOf.get(id) ?? '', pin = pins.get(type), lack = new Map<string, Lack & { rank: number }>(); const kits: Kit[] = pin === undefined ? base : [...base, ['pin', null, pin.per]];
-    if (pin && pin.free < pin.per) lack.set('pin|', { key: 'pin|', label: 'PINO', volumes: [], rank: 1000 });
-    for (const [i, q] of miss) if (free[i] < q) { const [vid, , stage, measure] = d.volumes[i], key = kitKey(stage, measure); const l = lack.get(key) ?? { key, label: kitLabel(stage, measure), volumes: [], rank: order.indexOf(stage) * 1000 + (measure ?? 0) }; l.volumes.push({ id: vid, missing: q - Math.max(0, free[i]) }); lack.set(key, l); }
-    if (!lack.size) { miss.forEach(([i, q]) => { free[i] -= q; }); if (pin) pin.free -= pin.per; }
-    else { open.set(type, (open.get(type) ?? 0) + 1); const s = short.get(type) ?? new Map<number, [number, number]>(); miss.forEach(([i, q]) => { const n = s.get(i) ?? [0, 0]; s.set(i, [n[0] + q, n[1] + 1]); }); short.set(type, s); }
-    fits.set(id, { kits, lack: [...lack.values()].sort((a, b) => a.rank - b.rank).map(({ rank: _, ...l }) => l) });
-  }
-  const gaps = new Map([...short].map(([type, s]) => [type, [...s].map(([i, [q, n]]) => ({ volume: d.volumes[i][0], missing: q - free[i], towers: n })).filter((x) => x.missing > 0).sort((x, y) => y.missing - x.missing)]));
-  for (const [type, n] of open) { const pin = pins.get(type), missing = pin ? n * pin.per - pin.free : 0; if (missing > 0) gaps.set(type, [...(gaps.get(type) ?? []), { volume: 'PINO', missing, towers: n }].sort((x, y) => y.missing - x.missing)); }
-  return { fits, gaps, ready: new Set([...fits].filter(([, f]) => !f.lack.length).map(([id]) => id)) };
+export const lackText = (t: LineTower | undefined) => { const l = (t?.lack ?? []).filter((x) => x[3]); return l.length ? `Falta ${l.map((x) => kitLabel(x[0], x[1])).join(', ')}` : ''; };
+export const kitsText = (t: LineTower | undefined, stage: Stage) => (t?.kits ?? []).filter((k) => k[0] === stage).map(([, m, q]) => `${q}x ${num(m)} m`).join(', ');
+export const percent = (t: LineTower | undefined) => (t?.need ? Math.floor((t.have / t.need) * 100) : 0);
+/** Situação da linha calculada pelo banco. Toda gravação refaz a conta lá; a tela só lê o resultado. */
+export function useLine(p?: string) {
+  const q = useQuery({ queryKey: ['ops', 'line_status', p], enabled: Boolean(p), queryFn: () => rpc<LineStatus>('line_status', { p_project: p }), staleTime: 15_000 });
+  const data = useMemo(() => q.data && { ...q.data, by: new Map(q.data.towers.map((t) => [t.id, t])) }, [q.data]);
+  return { data, types: q.data?.types ?? [], isLoading: q.isLoading, error: q.error, refetch: q.refetch };
 }
-export type Cross = ReturnType<typeof crossCheck>;
-export const lackText = (f: Fit | undefined) => (f?.lack.length ? `Falta ${f.lack.map((l) => l.label).join(', ')}` : '');
-export const kitsText = (f: Fit | undefined, stage: Stage) => (f?.kits ?? []).filter((k) => k[0] === stage).map(([, m, q]) => `${q}x ${num(m)} m`).join(', ');
-/** Resultado do cruzamento, sempre atual: qualquer lançamento ou saída refaz a conta. */
-export function useCross(p?: string) {
-  const T = useTowers(p), P = usePotential(p);
-  const data = useMemo(() => (P.data && T.data ? crossCheck(P.data, new Map(T.data.map((t) => [t.id, t.type]))) : undefined), [P.data, T.data]);
-  return { data, types: P.data?.types ?? [], isLoading: T.isLoading || P.isLoading, error: T.error ?? P.error, refetch: () => { T.refetch(); P.refetch(); } };
-}
+export type Line = NonNullable<ReturnType<typeof useLine>['data']>;
+export type StockRow = { key: string; volume_id: string | null; kind: Kind; label: string; type: string | null; group: string | null; code: string | null; sap: string | null; unit: string; labels: number; received: number; free: number; reserved: number; divergent: number; transit: number; site: number; consumed: number; balance: number; weight: number; places: number; loose: number };
+export const useStockSummary = (p: string) => use<StockRow[]>('stock_summary', p);
+export type TowerMaterials = { volumes: { id: string; label: string; group: string; pieces: number; weight: number; needed: number; held: number; alloc: number; missing: number; block: boolean; places: [string, number][] }[]; moves: { on: string; kind: string; n: number; shipment: string | null; destination: string | null; by: string; at: string; reason: string }[] };
 export const matrixRefs = (v: Volume[]): MatrixRef[] => v.map((x) => ({ id: x.id, type: x.type, configuration: x.configuration, index: x.index, total: x.total, weight: x.weight }));
 
 /** Uma linha do romaneio por material: junta os volumes e lotes iguais escolhidos pelo sistema. */

@@ -16,7 +16,7 @@ import { Labels, locationOptions } from './stock';
 
 export function Receiving() {
   const { tab = '' } = useParams();
-  return <><PageTitle title="Operação Logística" /><Tabs base="/operacao" items={[['', 'Lançamentos'], ['notas', 'Notas recebidas'], ['stubs', 'Controle de stubs']]} /><WithProject>{(p) => tab === 'notas' ? <Page key={p.id} p={p} /> : tab === 'stubs' ? <StubControl key={p.id} p={p} /> : <Entries key={p.id} p={p} />}</WithProject></>;
+  return <><PageTitle title="Recebimento" /><Tabs base="/recebimento" items={[['', 'Lançamentos'], ['notas', 'Notas recebidas'], ['stubs', 'Controle de stubs']]} /><WithProject>{(p) => tab === 'notas' ? <Page key={p.id} p={p} /> : tab === 'stubs' ? <StubControl key={p.id} p={p} /> : <Entries key={p.id} p={p} />}</WithProject></>;
 }
 function Page({ p }: { p: Project }) {
   const { data, isLoading, error, refetch } = useReceipts(p.id);

@@ -1,52 +1,70 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { Badge, Button, Drawer, Field, FormError, Modal, State, useFeedback } from '../components/ui';
 import { Files, kg, m, shortVolume } from '../components/common';
 import { Progress } from '../components/DataTable';
 import { useOptions, useSave } from '../lib/api';
-import { date, dateTime, num, qty } from '../lib/format';
-import { lackText, useCross } from '../lib/logistics';
+import { date, dateTime, num } from '../lib/format';
+import { converter } from '../lib/geo';
+import { SITUATION, kitLabel, useLine, type Situation, type TowerMaterials } from '../lib/logistics';
 import { rpc, upload, useDetail, type Tower, type TowerSheet as Sheet } from '../lib/ops';
 import { useCan } from '../lib/session';
 import type { Project } from '../lib/types';
+import { measured, type Part } from '../three/tower';
 import { fieldName } from './engineering';
+import { Canvas, useScene } from './scene';
 
-/** Situação do material: o que já foi para a torre; antes disso, se o recebido já cobre tudo o que ela pede. */
-export const logistic = (t: Tower, ready?: Set<string>): [string, 'red' | 'slate' | 'amber' | 'blue' | 'violet' | 'green'] => t.status !== 'calculated' ? ['Sem cálculo', 'slate'] : t.delivered >= t.needed && t.needed > 0 ? ['Entregue', 'blue'] : t.shipped >= t.needed && t.needed > 0 ? ['Expedida', 'violet']
-  : ready?.has(t.id) ? ['Dá montagem', 'green'] : ready ? ['Falta material', 'red'] : ['Calculando', 'slate'];
+export const SituationBadge = ({ s }: { s?: Situation }) => (s ? <Badge color={SITUATION[s].color}>{SITUATION[s].label}</Badge> : null);
+const MOVES: Record<string, [string, string]> = { reservation: ['reservado', 'reservados'], reservation_release: ['com reserva liberada', 'com reserva liberada'], picking: ['separado', 'separados'], shipment: ['expedido', 'expedidos'], delivery: ['recebido no canteiro', 'recebidos no canteiro'], consumption: ['consumido na montagem', 'consumidos na montagem'], return: ['devolvido', 'devolvidos'], adjustment: ['ajustado', 'ajustados'] };
 export const geometry = (t: Pick<Tower, 'family' | 'ext' | 'legs' | 'masts'>) => t.family === 'guyed' ? `Mastros ${m(t.masts?.[0])} / ${m(t.masts?.[1])}` : [t.ext != null && `Ext. ${m(t.ext)}`, t.legs?.some((v) => v != null) && `Pernas ${t.legs.map((v) => num(v) || '?').join(' / ')}`].filter(Boolean).join(' · ');
 
-export function TowerSheet({ tower: t, p, onClose }: { tower: Tower; p: Project; onClose: () => void }) {
-  const { data, isLoading, error, refetch } = useDetail<Sheet>('tower_sheet', { p_tower: t.id });
-  const { data: options = [] } = useOptions();
-  const can = useCan();
-  const [tab, setTab] = useState<'volumes' | 'dados' | 'montagem'>('volumes');
-  const [form, setForm] = useState<'release' | 'record' | null>(null);
-  const X = useCross(p.id), fit = X.data?.fits.get(t.id); const [label, color] = logistic(t, X.data?.ready); const lacking = new Map(fit?.lack.flatMap((l) => l.volumes.map((v) => [v.id, v.missing]))); const missing = [...lacking.values()].reduce((a, v) => a + v, 0);
+type Tab = 'resumo' | 'materiais' | 'montagem' | 'historico' | '3d';
+const TABS: [Tab, string][] = [['resumo', 'Resumo'], ['materiais', 'Materiais'], ['montagem', 'Montagem'], ['historico', 'Histórico'], ['3d', '3D']];
+/** Painel fixo ao lado do mapa: não cobre a linha e aceita trocar de torre sem fechar. */
+function Dock({ title, onClose, onStep, children, footer }: { title: ReactNode; onStep?: (d: number) => void; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: string }) {
+  return <aside aria-label={String(title)} className="w-[430px] max-w-full shrink-0 bg-white border-l border-line flex flex-col max-lg:absolute max-lg:inset-0 max-lg:w-full max-lg:z-20"><header className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-line"><h2 className="text-lg font-semibold grow">{title}</h2>{onStep && <><Button variant="ghost" aria-label="Torre anterior" className="px-1.5!" onClick={() => onStep(-1)}><ChevronLeft size={18} /></Button><Button variant="ghost" aria-label="Próxima torre" className="px-1.5!" onClick={() => onStep(1)}><ChevronRight size={18} /></Button></>}<button type="button" aria-label="Fechar" onClick={onClose} className="p-1.5 rounded hover:bg-canvas"><X size={18} /></button></header><div className="p-4 overflow-y-auto grow">{children}</div>{footer && <footer className="flex flex-wrap justify-end gap-2 px-4 py-3 border-t border-line">{footer}</footer>}</aside>;
+}
+export function TowerSheet({ tower: t, p, onClose, docked, onStep }: { tower: Tower; p: Project; onClose: () => void; docked?: boolean; onStep?: (d: number) => void }) {
+  const { data, isLoading, error, refetch } = useDetail<Sheet>('tower_sheet', { p_tower: t.id }); const M = useDetail<TowerMaterials>('tower_materials', { p_tower: t.id }); const line = useLine(p.id).data?.by.get(t.id); const { data: options = [] } = useOptions(); const can = useCan();
+  const [tab, setTab] = useState<Tab>('resumo'); const [form, setForm] = useState<'release' | 'record' | null>(null); const r = data?.revision; const Shell = docked ? Dock : (Drawer as typeof Dock); const ready = Boolean(line?.apt);
   const status = options.find((o) => o.id === (data?.assembly?.status_id ?? t.assembly)) ?? options.find((o) => o.domain === 'assembly_status' && o.stage === 'not_started');
-  const r = data?.revision;
-  const Row = ({ k, v }: { k: string; v: unknown }) => (v == null || v === '' ? null : <div className="grid grid-cols-[170px_1fr] gap-3 py-1"><dt className="text-muted">{k}</dt><dd className="whitespace-pre-line">{String(v)}</dd></div>);
+  const Row = ({ k, v }: { k: string; v: unknown }) => (v == null || v === '' ? null : <div className="grid grid-cols-[130px_1fr] gap-3 py-1"><dt className="text-muted">{k}</dt><dd className="whitespace-pre-line">{String(v)}</dd></div>);
+  const x = r?.utm_x as number | null, y = r?.utm_y as number | null; const ll = x && y ? converter(p.crs_epsg)?.(Number(x), Number(y)) : null; const missing = (line?.need ?? 0) - (line?.have ?? 0);
   return (
-    <Drawer title={`Torre ${t.number}`} width="720px" onClose={onClose} footer={<>
-      {data && !data.assembly?.released_at && can('assembly.release', p.id) && <Button variant={X.data?.ready.has(t.id) ? 'primary' : 'secondary'} onClick={() => setForm('release')}>Liberar para montagem</Button>}
-      {data && can('assembly.record', p.id) && <Button variant={data.assembly?.released_at ? 'primary' : 'secondary'} onClick={() => setForm('record')}>Apontar montagem</Button>}</>}>
-      <div className="flex flex-wrap gap-2 items-center"><strong className="text-base">{t.type}</strong><Badge color={color}>{label}</Badge>{status && <Badge color={status.color}>{status.label}</Badge>}</div>
-      <p className="mt-1 text-muted">{[t.height && `Altura útil ${m(t.height)}`, geometry(t)].filter(Boolean).join(' · ')}</p>
-      {t.status === 'blocked' && <ul className="mt-3 p-3 rounded bg-red-50 text-red-800">{t.reasons.map((x) => <li key={x}>{x}</li>)}</ul>}
-      {fit && fit.lack.length > 0 && <p className="mt-3 p-3 rounded bg-red-50 text-red-800"><strong>Não dá montagem.</strong> {lackText(fit)}{missing > 0 && ` (${qty(missing, 'volume', 'volumes')})`}.</p>}
-      {r?.issues.map((x) => <p key={x.text} className="mt-3 p-3 rounded bg-amber-50 text-amber-900">{x.text}</p>)}
-      <dl className="grid grid-cols-3 gap-4 my-4 py-3 border-y border-line">{([['Volumes necessários', t.needed ? num(t.needed) : ''], ['Faltam', fit ? num(missing) : ''], ['Peso previsto', kg(t.weight)]] as const).map(([k, v]) => <div key={k}><dt className="text-muted">{k}</dt><dd className="font-semibold text-base">{v || 'Sem cálculo'}</dd></div>)}</dl>
-      <div role="tablist" className="flex gap-1 mb-3 border-b border-line">{([['volumes', 'Composição'], ['montagem', 'Montagem'], ['dados', 'Dados de engenharia']] as const).map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`px-3 py-2 border-b-2 ${tab === k ? 'border-brand-dark text-brand-dark font-semibold' : 'border-transparent text-muted'}`}>{l}</button>)}</div>
-      <State loading={isLoading} error={error} retry={refetch}>{data && (tab === 'volumes' ? (data.volumes.length ? <table className="w-full"><thead><tr>{['Volume', 'Peso', 'Necessário', 'Expedido', 'No estoque', 'Falta'].map((h, i) => <th key={h} className={`th whitespace-normal! ${i ? 'text-right!' : ''}`}>{h}</th>)}</tr></thead><tbody>{[...data.volumes].sort((a, b) => Number(lacking.has(b.id)) - Number(lacking.has(a.id))).map((v) => <tr key={v.id}>
-          <td className="td">{shortVolume(v.label)}</td><td className="td text-right whitespace-nowrap">{kg(v.weight)}</td><td className="td text-right">{v.needed}</td><td className="td text-right">{v.shipped}</td><td className="td text-right">{v.received - v.shipped + v.free}</td><td className={`td text-right font-semibold ${lacking.has(v.id) ? 'text-red-700' : 'text-muted'}`}>{lacking.get(v.id) ?? 0}</td></tr>)}</tbody></table> : <p className="text-muted">A composição aparece quando a pendência acima for resolvida.</p>)
-        : tab === 'dados' ? <><dl>{([['Revisão vigente', r?.revision], ['Altura total', m(r?.height_m as number)], ['Cota do terreno', m(r?.ground_elevation_m as number)], ['UTM X', num(r?.utm_x as number)], ['UTM Y', num(r?.utm_y as number)]] as const).map(([k, v]) => <Row key={k} k={k} v={v} />)}
-            {Object.entries({ ...r?.technical, ...r?.foundation }).map(([k, v]) => <Row key={k} k={k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())} v={v} />)}</dl>
-            <h3 className="font-semibold mt-5 mb-1">Histórico de revisões</h3><ul className="divide-y divide-line">{data.history.map((h) => <li key={h.revision} className="py-2"><strong>{h.revision}</strong> em {dateTime(h.at)}: {h.kind === 'added' ? 'incluída' : h.kind === 'removed' ? 'retirada' : h.kind === 'changed' ? `alterada (${h.fields.map(fieldName).join(', ')})` : 'sem mudança'}</li>)}</ul></>
-        : <>{data.assembly ? <><Progress value={data.assembly.progress_pct} total={100} /><dl className="mt-3"><Row k="Liberação" v={data.assembly.released_at && `${dateTime(data.assembly.released_at)} por ${data.assembly.released_by_name}`} /><Row k="Justificativa" v={data.assembly.release_note} /><Row k="Início" v={date(data.assembly.started_on)} /><Row k="Conclusão" v={date(data.assembly.finished_on)} /><Row k="Equipe" v={data.assembly.team} /></dl></> : <p className="text-muted">Nenhum apontamento.</p>}
+    <Shell title={`Torre ${t.number}`} width="720px" onClose={onClose} onStep={onStep} footer={data && (can('assembly.release', p.id) && !data.assembly?.released_at || can('assembly.record', p.id)) ? <>
+      {!data.assembly?.released_at && can('assembly.release', p.id) && <Button variant={ready ? 'primary' : 'secondary'} onClick={() => setForm('release')}>Liberar para montagem</Button>}
+      {can('assembly.record', p.id) && <Button variant={data.assembly?.released_at ? 'primary' : 'secondary'} onClick={() => setForm('record')}>Apontar montagem</Button>}</> : undefined}>
+      <div className="flex flex-wrap gap-2 items-center"><strong className="text-base">{t.type}</strong><SituationBadge s={line?.s} /></div>
+      {t.status === 'blocked' && <ul className="mt-3 p-3 rounded bg-red-50 text-red-800">{t.reasons.map((v) => <li key={v}>{v}</li>)}</ul>}
+      {line && line.need > 0 && <div className="mt-3"><div className="flex justify-between mb-1"><span>Composição disponível</span><span className="text-muted">{num(line.have)} de {num(line.need)}</span></div><Progress value={line.have} total={line.need} /></div>}
+      <div role="tablist" className="flex gap-1 mt-4 mb-3 border-b border-line overflow-x-auto">{TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`px-2.5 py-2 border-b-2 ${tab === k ? 'border-brand-dark text-brand-dark font-semibold' : 'border-transparent text-muted'}`}>{l}</button>)}</div>
+      <State loading={isLoading} error={error} retry={refetch}>{data && (tab === 'resumo' ? <>
+          {ready && <p className="mb-3 p-3 rounded bg-green-50 text-green-900">Todo o material está disponível{line?.ready_on && ` desde ${date(line.ready_on)}`}.</p>}
+          {line && line.lack.length > 0 && <div className="mb-3 p-3 rounded bg-red-50 text-red-900"><p><strong>{missing === 1 ? 'Falta 1 item' : `Faltam ${num(missing)} itens`}</strong> para liberar esta torre:</p><ul className="mt-1.5 flex flex-wrap gap-1.5">{line.lack.map(([st, me, n, block]) => <li key={`${st}${me}`} className={`px-2 py-0.5 rounded font-semibold ${block ? 'bg-red-700 text-white' : 'bg-white border border-red-300'}`}>{kitLabel(st, me)} <span className="font-normal">({num(n)})</span></li>)}</ul>{line.lack.some((v) => !v[3]) && <p className="mt-2">Em branco: há no pátio, mas está destinado a outra torre.</p>}</div>}
+          {r?.issues.map((v) => <p key={v.text} className="mb-3 p-3 rounded bg-amber-50 text-amber-900">{v.text}</p>)}
+          <dl><Row k="Altura útil" v={m(t.height)} /><Row k="Altura total" v={m(r?.height_m as number)} /><Row k="Configuração" v={geometry(t)} /><Row k="Necessário" v={line?.kits.map((k) => `${k[2]}x ${kitLabel(k[0], k[1])}`).join(', ')} /><Row k="Peso previsto" v={kg(t.weight)} /><Row k="UTM" v={x && y && `${num(Number(x))} E, ${num(Number(y))} N`} /><Row k="Lat./long." v={ll && `${ll[0].toFixed(5)}, ${ll[1].toFixed(5)}`} /><Row k="Cota do terreno" v={m(r?.ground_elevation_m as number)} /><Row k="Revisão da lista" v={r?.revision} /></dl>
+          <details className="mt-4"><summary className="cursor-pointer font-semibold text-brand-dark">Dados de engenharia e revisões</summary><dl className="mt-2">{Object.entries({ ...r?.technical, ...r?.foundation }).map(([k, v]) => <Row key={k} k={k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())} v={v} />)}</dl><ul className="divide-y divide-line mt-2">{data.history.map((h) => <li key={h.revision} className="py-2"><strong>{h.revision}</strong> em {dateTime(h.at)}: {h.kind === 'added' ? 'incluída' : h.kind === 'removed' ? 'retirada' : h.kind === 'changed' ? `alterada (${h.fields.map(fieldName).join(', ')})` : 'sem mudança'}</li>)}</ul></details></>
+        : tab === 'materiais' ? <State loading={M.isLoading} error={M.error} retry={M.refetch}>{M.data?.volumes.length ? <table className="w-full"><thead><tr>{['Volume e localização', 'Nec.', 'Disp.', 'Falta'].map((h, i) => <th key={h} className={`th px-1.5! ${i ? 'text-right!' : ''}`}>{h}</th>)}</tr></thead><tbody>{M.data.volumes.map((v) => <tr key={v.id}><td className="td px-1.5!">{shortVolume(v.label)}<span className="block text-muted">{v.places.map(([w, n]) => `${w} (${n})`).join(', ')}{v.missing > 0 && !v.block && `${v.places.length ? '. ' : ''}O saldo do pátio está destinado a outra torre`}</span></td><td className="td px-1.5! text-right">{v.needed}</td><td className="td px-1.5! text-right">{v.held + v.alloc}</td><td className={`td px-1.5! text-right font-semibold ${v.missing ? 'text-red-700' : 'text-muted'}`}>{v.missing}</td></tr>)}</tbody></table> : <p className="text-muted">A composição aparece quando a pendência acima for resolvida.</p>}</State>
+        : tab === 'historico' ? <State loading={M.isLoading} error={M.error} retry={M.refetch}>{M.data?.moves.length ? <ol className="divide-y divide-line">{M.data.moves.map((v, i) => <li key={i} className="py-2"><strong>{date(v.on)}</strong> · {num(v.n)} {v.n === 1 ? 'volume' : 'volumes'} {MOVES[v.kind]?.[v.n === 1 ? 0 : 1] ?? v.kind}{v.shipment && `, ${v.shipment}`}{v.destination && ` para ${v.destination}`}<span className="block text-muted">{v.reason && `${v.reason}. `}Por {v.by}</span></li>)}</ol> : <p className="text-muted">Nenhuma movimentação de material para esta torre.</p>}</State>
+        : tab === '3d' ? <Model t={t} p={p} total={r?.height_m as number} M={M.data} />
+        : <>{status && <p className="mb-3"><Badge color={status.color}>{status.label}</Badge></p>}{data.assembly ? <><Progress value={data.assembly.progress_pct} total={100} /><dl className="mt-3"><Row k="Liberação" v={data.assembly.released_at && `${dateTime(data.assembly.released_at)} por ${data.assembly.released_by_name}`} /><Row k="Justificativa" v={data.assembly.release_note} /><Row k="Início" v={date(data.assembly.started_on)} /><Row k="Conclusão" v={date(data.assembly.finished_on)} /><Row k="Equipe" v={data.assembly.team} /></dl></> : <p className="text-muted">Nenhum apontamento.</p>}
             {data.records.length > 0 && <h3 className="font-semibold mt-5 mb-1">Apontamentos</h3>}<ul className="divide-y divide-line">{data.records.map((h, i) => <li key={i} className="py-2"><strong>{date(h.date)}</strong> · {options.find((o) => o.id === h.status_id)?.label} · {num(h.progress)}%{h.team && ` · ${h.team}`}<br /><span className="text-muted">{h.notes && `${h.notes}. `}Registrado por {h.by} em {dateTime(h.at)}</span></li>)}</ul><Files files={data.files} /></>)}</State>
-      {form === 'release' && <Release t={t} p={p} ready={Boolean(X.data?.ready.has(t.id))} onClose={() => setForm(null)} />}
+      {form === 'release' && <Release t={t} p={p} ready={ready} onClose={() => setForm(null)} />}
       {form === 'record' && data && <Record t={t} p={p} sheet={data} onClose={() => setForm(null)} />}
-    </Drawer>
+    </Shell>
   );
+}
+const PART = { full: ['Completo', '#15803d'], partial: ['Incompleto', '#dc2626'], empty: ['Sem material', '#94a3b8'] } as const;
+/** Modelo da torre com as medidas dela, colorido pela disponibilidade de cada parte. */
+function Model({ t, p, total, M }: { t: Tower; p: Project; total?: number | null; M?: TowerMaterials }) {
+  const shape = useLine(p.id).types.find((x) => x.type === t.type)?.shape; const s = useScene((lib, el) => lib.towerScene(el)); const [drawn, setDrawn] = useState(true);
+  const groups = [...(M?.volumes ?? []).reduce((a, v) => { const g = a.get(v.group) ?? [0, 0]; return a.set(v.group, [g[0] + v.needed, g[1] + v.held + v.alloc]); }, new Map<string, [number, number]>())]; const state = (g?: [number, number]) => PART[!g || !g[1] ? 'empty' : g[1] >= g[0] ? 'full' : 'partial'];
+  const color = (part: Part) => part === 'Cabo' ? '#64748b' : state(part === 'Mastro' ? groups.reduce<[number, number]>((a, [, g]) => [a[0] + g[0], a[1] + g[1]], [0, 0]) : groups.find(([k]) => k.toLowerCase() === part.toLowerCase())?.[1])[1]; const key = JSON.stringify(groups);
+  useEffect(() => { if (s.scene) setDrawn(s.scene.show(t, total, color, shape)); }, [s.scene, t.id, JSON.stringify(shape)]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { s.scene?.recolor(color); }, [s.scene, t.id, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <><Canvas s={s} label={`Torre ${t.number} em 3D`} className="h-[420px] border border-line rounded overflow-hidden">{!drawn && <p className="absolute inset-0 grid place-content-center p-6 text-center text-muted">A lista não traz medidas suficientes para desenhar esta torre.</p>}</Canvas>
+    <p className={`mt-2 p-2 rounded ${measured(t.family, shape) ? 'bg-canvas text-muted' : 'bg-amber-50 text-amber-900'}`}>{measured(t.family, shape) ? 'Alturas da lista e larguras do desenho do tipo. A treliça é ilustrativa.' : <><strong>Representação simplificada.</strong> Alturas, extensão, pernas e mastros são desta torre. Larguras e mísulas são ilustrativas até a engenharia informar as medidas do tipo {t.type}.</>}</p>
+    <ul className="mt-3 divide-y divide-line">{groups.map(([k, g]) => <li key={k} className="py-1.5 flex gap-2 items-center"><span className="size-2.5 rounded-full" style={{ background: state(g)[1] }} /><span className="grow">{k}<span className="text-muted"> · {state(g)[0]}</span></span>{g[1]} de {g[0]}</li>)}</ul></>;
 }
 /** Liberar garante o material: os volumes que fecham a torre ficam destinados a ela. */
 function Release({ t, p, ready, onClose }: { t: Tower; p: Project; ready: boolean; onClose: () => void }) {

@@ -2,15 +2,15 @@ import * as THREE from 'three';
 import type { Location, Tower } from '../lib/ops';
 import type { Point, YardVolume } from '../lib/twin';
 import { Viewer, label } from './viewer';
-import { paint, towerBars, towerMesh, type Part } from './tower';
+import { paint, towerBars, towerMesh, type Part, type Shape } from './tower';
 
 export function towerScene(el: HTMLElement) {
   const v = new Viewer(el); let mesh: THREE.InstancedMesh | null = null;
   return {
     dispose: () => v.dispose(),
     /** Devolve false quando a lista não traz as medidas necessárias para desenhar. */
-    show(t: Tower, total: number | null | undefined, color: (p: Part) => string) {
-      v.clear(); mesh = null; const built = towerBars(t, total); if (!built) { v.draw(); return false; }
+    show(t: Tower, total: number | null | undefined, color: (p: Part) => string, shape?: Shape | null) {
+      v.clear(); mesh = null; const built = towerBars(t, total, shape); if (!built) { v.draw(); return false; }
       mesh = towerMesh(built.bars, color); const grid = new THREE.GridHelper(Math.max(60, Math.ceil(built.top / 10) * 20), 12, '#b7c1cb', '#d3dae1'); v.root.add(grid, mesh);
       const x = Math.max(16, built.arm.half + 5); const ruler = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, 0, 0), new THREE.Vector3(x, t.height ?? built.top, 0)]), new THREE.LineBasicMaterial({ color: '#1a1f2e' })); v.root.add(ruler);
       if (t.height) { const l = label(`${t.height.toLocaleString('pt-BR')} m`, 2.4); l.position.set(x + 4, t.height / 2, 0); v.root.add(l); }
@@ -20,30 +20,60 @@ export function towerScene(el: HTMLElement) {
   };
 }
 
-/** Trecho da linha em escala real: posição, cota e altura vêm da lista de construção. Não há terreno: só a cota de cada torre. */
-export function stretchScene(el: HTMLElement, onPick: (id: string) => void) {
-  const v = new Viewer(el); const meshes = new Map<string, THREE.InstancedMesh>();
-  v.onPick = (o) => { if (o) onPick(o.userData.pick); };
+export type LineItem = { t: Tower; p: Point; shape?: Shape | null; color: string; hidden: boolean };
+const dot = () => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d')!; x.beginPath(); x.arc(32, 32, 30, 0, 7); x.fillStyle = '#fff'; x.fill(); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+/**
+ * Linha inteira em escala real. Posição, cota e altura vêm da lista de construção; o terreno é só a faixa que liga as cotas das torres.
+ * De longe, cada torre é um marcador na cor da situação. De perto, entra o modelo com as medidas dela, e só das torres próximas.
+ */
+export function lineScene(el: HTMLElement, cb: { pick: (id: string) => void; hover: (id: string | null, x: number, y: number) => void }) {
+  const v = new Viewer(el, true); v.inset = () => (el.clientWidth > 640 ? 262 : 0); v.controls.zoomToCursor = true; v.controls.maxDistance = 9e5; v.controls.minDistance = 25;
+  let items: LineItem[] = [], at: THREE.Vector3[] = [], top: THREE.Vector3[] = []; let pins: THREE.Points | null = null, pinned: number[] = []; let index = new Map<string, number>();
+  const near = new Map<number, { g: THREE.Group; mesh: THREE.InstancedMesh | null; arms: THREE.Vector3[] | null }>(); const ground = new THREE.Group(), models = new THREE.Group(), wires = new THREE.Group(); const tex = dot(); let timer = 0;
+  const drop = (g: THREE.Object3D) => { g.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); for (const x of [m.material].flat()) { (x as THREE.SpriteMaterial | undefined)?.map?.dispose(); x?.dispose(); } }); g.removeFromParent(); };
+  const heading = (i: number) => { const a = at[Math.max(0, i - 1)], b = at[Math.min(at.length - 1, i + 1)]; return new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize(); };
+  const joined = (i: number) => i > 0 && items[i].t.lot === items[i - 1].t.lot;
+  function model(i: number) {
+    const { t, p, shape, color } = items[i], d = heading(i), g = new THREE.Group(); g.position.copy(at[i]); g.rotation.y = Math.atan2(d.x, d.z); models.add(g); const built = towerBars(t, p.total, shape); const n = label(t.number, 7); n.position.set(0, (built?.top ?? 20) + 8, 0); g.add(n);
+    if (!built) return { g, mesh: null, arms: null }; const mesh = towerMesh(built.bars, () => color); mesh.userData.pick = t.id; g.add(mesh); g.updateMatrixWorld(true);
+    return { g, mesh, arms: [-1, 0, 1].map((k) => g.localToWorld(new THREE.Vector3(k * built.arm.half * 0.85, built.arm.y - 5, 0))) };
+  }
+  /** Mantém modelos só ao redor do ponto observado. */
+  function detail() {
+    timer = 0; const c = v.controls.target, far = v.camera.position.distanceTo(c); const want = new Set(far > 7000 ? [] : at.map((p, i) => [i, p.distanceTo(c)] as const).filter(([i, d]) => !items[i].hidden && d < Math.max(1500, far * 1.8)).sort((a, b) => a[1] - b[1]).slice(0, 26).map(([i]) => i));
+    let changed = false; near.forEach((x, i) => { if (!want.has(i)) { drop(x.g); near.delete(i); changed = true; } }); want.forEach((i) => { if (!near.has(i)) { near.set(i, model(i)); changed = true; } });
+    if (!changed) return; [...wires.children].forEach(drop); const pts: THREE.Vector3[] = [];
+    near.forEach((B, i) => { const A = joined(i) ? near.get(i - 1) : null; if (!A?.arms || !B.arms) return; for (let k = 0; k < 3; k++) { const sag = A.arms[k].distanceTo(B.arms[k]) * 0.025; let last = A.arms[k]; for (let s = 1; s <= 16; s++) { const f = s / 16, q = A.arms[k].clone().lerp(B.arms[k], f); q.y -= 4 * sag * f * (1 - f); pts.push(last, q); last = q; } } });
+    if (pts.length) wires.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: '#64748b' }))); v.draw();
+  }
+  const later = () => { if (!timer) timer = window.setTimeout(detail, 140); }; v.controls.addEventListener('change', later);
+  const closest = (x: number, y: number) => { let best = 13, id = -1; for (const i of pinned) { const s = v.screen(top[i]); if (!s) continue; const d = Math.hypot(s[0] - x, s[1] - y); if (d < best) { best = d; id = i; } } return id; };
+  v.pickAt = (x, y) => { const i = closest(x, y); if (i >= 0) cb.pick(items[i].t.id); return i >= 0; }; v.onPick = (o) => { if (o) cb.pick(o.userData.pick); }; v.onHover = (x, y) => { const i = closest(x, y); cb.hover(i >= 0 ? items[i].t.id : null, x, y); };
+  function markers() {
+    if (pins) drop(pins); pinned = items.flatMap((x, i) => (x.hidden ? [] : [i])); const c = new THREE.Color(); const g = new THREE.BufferGeometry().setFromPoints(pinned.map((i) => top[i])); g.setAttribute('color', new THREE.Float32BufferAttribute(pinned.flatMap((i) => c.set(items[i].color).toArray()), 3));
+    pins = new THREE.Points(g, new THREE.PointsMaterial({ size: 11, sizeAttenuation: false, map: tex.clone(), alphaTest: 0.05, transparent: true, vertexColors: true, depthTest: false, depthWrite: false })); pins.renderOrder = 4; pins.frustumCulled = false; v.root.add(pins);
+  }
+  function terrain() {
+    [...ground.children].forEach(drop); const off = [-1500, -900, -450, 0, 450, 900, 1500], pos: number[] = [], col: number[] = [], idx: number[] = [], line: THREE.Vector3[] = [], axis: THREE.Vector3[] = []; const lo = Math.min(...at.map((p) => p.y)), hi = Math.max(...at.map((p) => p.y)), A = new THREE.Color('#c9d6bd'), B = new THREE.Color('#e6dcc2'), c = new THREE.Color();
+    at.forEach((p, i) => { const d = heading(i); off.forEach((o, k) => { const q = new THREE.Vector3(p.x - d.z * o, p.y - 0.3, p.z + d.x * o); pos.push(q.x, q.y, q.z); c.copy(A).lerp(B, hi > lo ? (p.y - lo) / (hi - lo) : 0); col.push(c.r, c.g, c.b); if (joined(i) && k < 6) { const a = (i - 1) * 7 + k, b = i * 7 + k; idx.push(a, b, a + 1, b, b + 1, a + 1); } if (k === 0 || k === 6) line.push(q); }); if (joined(i)) axis.push(at[i - 1].clone().setY(at[i - 1].y + 0.4), p.clone().setY(p.y + 0.4)); });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+    ground.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })), new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(line), new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55 })), new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(axis), new THREE.LineBasicMaterial({ color: '#475569' })));
+  }
+  const box = (ids: number[]) => { const b = new THREE.Box3(); ids.forEach((i) => b.expandByPoint(at[i])); b.max.y += 60; return b; };
   return {
-    dispose: () => v.dispose(),
-    show(items: { t: Tower; p: Point; color: string }[]) {
-      v.clear(); meshes.clear(); if (!items.length) { v.draw(); return; }
-      const ox = items[0].p.x!, oy = items[0].p.y!, oz = Math.min(...items.map((i) => i.p.z ?? 0));
-      const at = items.map(({ p }) => new THREE.Vector3(p.x! - ox, (p.z ?? oz) - oz, -(p.y! - oy)));
-      const arms: (THREE.Vector3[] | null)[] = items.map(({ t, p, color }, i) => {
-        const a = at[Math.max(0, i - 1)], b = at[Math.min(at.length - 1, i + 1)], angle = Math.atan2(b.x - a.x, b.z - a.z); const built = towerBars(t, p.total); const g = new THREE.Group(); g.position.copy(at[i]); g.rotation.y = angle; v.root.add(g);
-        const n = label(t.number, 9); n.position.set(0, (built?.top ?? 20) + 9, 0); g.add(n); if (!built) return null;
-        const m = towerMesh(built.bars, () => color); m.userData.pick = t.id; meshes.set(t.id, m); g.add(m); g.updateMatrixWorld(true);
-        return [-1, 0, 1].map((k) => g.localToWorld(new THREE.Vector3(k * built.arm.half * 0.85, built.arm.y - 5, 0)));
-      });
-      const wire = new THREE.LineBasicMaterial({ color: '#64748b' }), pts: THREE.Vector3[] = [];
-      for (let i = 1; i < items.length; i++) { const A = arms[i - 1], B = arms[i]; if (!A || !B) continue; for (let k = 0; k < 3; k++) { const span = A[k].distanceTo(B[k]), sag = span * 0.025; let last = A[k]; for (let s = 1; s <= 16; s++) { const f = s / 16, q = A[k].clone().lerp(B[k], f); q.y -= 4 * sag * f * (1 - f); pts.push(last, q); last = q; } } }
-      if (pts.length) v.root.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), wire));
-      v.root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(at), new THREE.LineDashedMaterial({ color: '#8b7355' })));
-      const near = new THREE.Box3().setFromCenterAndSize(at[0].clone().add(new THREE.Vector3(0, 22, 0)), new THREE.Vector3(70, 50, 70)); const d = at.length > 1 ? at[0].clone().sub(at[1]).setY(0).normalize() : new THREE.Vector3(1, 0, 0);
-      v.fit(near, new THREE.Vector3(d.x - d.z * 0.45, 0.22, d.z + d.x * 0.45));
+    dispose: () => { clearTimeout(timer); tex.dispose(); v.dispose(); },
+    show(list: LineItem[]) {
+      near.forEach((x) => drop(x.g)); near.clear(); [...wires.children].forEach(drop); items = list; index = new Map(list.map((x, i) => [x.t.id, i])); if (!list.length) { v.draw(); return; }
+      const ox = (Math.min(...list.map((x) => x.p.x!)) + Math.max(...list.map((x) => x.p.x!))) / 2, oy = (Math.min(...list.map((x) => x.p.y!)) + Math.max(...list.map((x) => x.p.y!))) / 2; const known = list.map((x) => x.p.z).filter((z): z is number => z != null), oz = known.length ? Math.min(...known) : 0; let last = known[0] ?? 0;
+      at = list.map(({ p }) => { last = p.z ?? last; return new THREE.Vector3(p.x! - ox, last - oz, -(p.y! - oy)); }); top = list.map((x, i) => at[i].clone().setY(at[i].y + (x.p.total ?? x.t.height ?? 30) + 14));
+      v.root.add(ground, models, wires); terrain(); markers(); this.overview();
     },
-    recolor(color: (id: string) => string) { meshes.forEach((m, id) => paint(m, () => color(id))); v.draw(); },
+    recolor(color: (id: string) => { color: string; hidden: boolean }) {
+      let moved = false; items.forEach((x, i) => { const c = color(x.t.id); if (c.hidden !== x.hidden) moved = true; x.color = c.color; x.hidden = c.hidden; const m = near.get(i)?.mesh; if (m) paint(m, () => c.color); }); if (items.length) markers(); if (moved) detail(); v.draw();
+    },
+    overview() { if (at.length) v.fit(box(at.map((_, i) => i)), new THREE.Vector3(0.12, 1, 0.75)); },
+    range(ids: string[]) { const l = ids.flatMap((x) => index.get(x) ?? []); if (l.length) v.fit(box(l), new THREE.Vector3(0.25, 0.6, 1)); },
+    go(id: string) { const i = index.get(id); if (i === undefined) return; const d = heading(i); v.fit(new THREE.Box3().setFromCenterAndSize(at[i].clone().setY(at[i].y + 26), new THREE.Vector3(90, 60, 90)), new THREE.Vector3(d.z * 0.9 - d.x * 0.5, 0.3, -d.x * 0.9 - d.z * 0.5)); },
   };
 }
 

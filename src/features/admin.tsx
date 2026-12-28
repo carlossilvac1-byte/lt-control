@@ -9,19 +9,20 @@ import { useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import type { Audit, Color, Member, Option, Profile } from '../lib/types';
 import { Companies, KINDS } from './companies';
+import { Projects } from './projects';
 
-const TABS = [['', 'Usuários'], ['perfis', 'Perfis e permissões'], ['empresas', 'Empresas'], ['listas', 'Situações e listas'], ['auditoria', 'Auditoria']];
+const TABS = [['projetos', 'Projetos'], ['', 'Usuários'], ['perfis', 'Perfis e permissões'], ['empresas', 'Empresas'], ['listas', 'Situações e listas'], ['auditoria', 'Auditoria']];
 
 export function Admin() {
-  const { tab = '' } = useParams();
+  const { tab = '' } = useParams(); const { data: me } = useMe(); const admin = Boolean(me?.is_admin);
   return (
     <>
       <PageTitle title="Administração" />
       <nav aria-label="Seções da administração" className="flex gap-1 mb-4 border-b border-line overflow-x-auto">
-        {TABS.map(([path, label]) => <NavLink key={path} end to={`/administracao${path && `/${path}`}`}
+        {TABS.filter(([path]) => admin || path === 'projetos').map(([path, label]) => <NavLink key={path} end to={`/administracao${path && `/${path}`}`}
           className={({ isActive }) => `px-3 py-2 whitespace-nowrap border-b-2 ${isActive ? 'border-brand-dark text-brand-dark font-semibold' : 'border-transparent text-muted hover:text-ink'}`}>{label}</NavLink>)}
       </nav>
-      {tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}
+      {!admin || tab === 'projetos' ? <Projects /> : tab === 'perfis' ? <Roles /> : tab === 'empresas' ? <Companies /> : tab === 'listas' ? <Lists /> : tab === 'auditoria' ? <AuditLog /> : <Users />}
     </>
   );
 }

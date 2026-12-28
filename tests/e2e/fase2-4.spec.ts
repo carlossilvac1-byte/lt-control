@@ -25,7 +25,7 @@ test('importa matrizes em PDF, aprova e calcula a composição', async ({ page }
     await d.getByRole('button', { name: 'Confirmar matriz' }).click(); await expect(page.getByText(done)).toBeVisible(); await expect(d).toBeHidden();
   }
   await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); await expect(page.getByRole('row', { name: 'P/ MASTRO 2' })).toContainText('Aprovada');
-  await page.goto('/#/composicao/status?filtro=pendencia'); await page.getByRole('button', { name: '2/2' }).click(); await expect(page.getByRole('dialog').getByText('Perna C de 75 m sem volume correspondente')).toBeVisible();
+  await page.goto('/#/composicao?filtro=pendencia'); await page.getByRole('button', { name: '2/2' }).click(); await expect(page.getByRole('dialog').getByText('Perna C de 75 m sem volume correspondente')).toBeVisible();
 });
 
 test('nova revisão mostra o que mudou e recalcula só o necessário', async ({ page }) => {
@@ -44,12 +44,12 @@ test('pátio, recebimento, reserva, expedição e entrega', async ({ page }) => 
   await d.getByRole('button', { name: 'Adicionar volume' }).click(); await line(4).getByLabel('Etiqueta (se houver)').fill('sem-dono-1'); await line(4).getByLabel('Etiqueta (se houver)').blur(); await line(4).getByLabel('Tipo').selectOption('');
   await shot(page, '20-recebimento'); await d.getByRole('button', { name: 'Confirmar recebimento' }).click(); await expect(page.getByRole('dialog', { name: 'Recebimento registrado' })).toContainText('9 volumes'); await page.getByRole('dialog').getByRole('button', { name: 'Fechar', exact: true }).last().click();
   await page.goto('/#/estoque?filtro=unidentified'); await page.getByRole('button', { name: 'SEM-DONO-1' }).click(); await page.getByRole('button', { name: 'Identificar' }).click(); await page.getByRole('dialog', { name: 'Identificar' }).getByLabel('Grupo de material').selectOption('Ferragens'); await page.getByLabel('Justificativa').fill('Etiqueta lida no pátio'); await page.getByRole('button', { name: 'Salvar identificação' }).click(); await expect(page.getByText('Volume identificado')).toBeVisible();
-  await page.goto('/#/composicao'); await expect(page.getByRole('button', { name: 'Torre 1/1, XA1, Dá montagem' })).toBeVisible(); await expect(page.getByRole('button', { name: 'Torre 1/2, XA1, Falta TB, P 3,0' })).toBeVisible(); await expect(page.getByRole('row', { name: /^XA1/ })).toContainText('33%');
+  await page.goto('/#/ambiente/grade'); await expect(page.getByRole('button', { name: 'Torre 1/1, XA1, Apta para montagem' })).toBeVisible(); await expect(page.getByRole('button', { name: 'Torre 1/2, XA1, Com pendência: Falta TB, P 3,0' })).toBeVisible(); await expect(page.getByRole('row', { name: /^XA1/ })).toContainText('33%');
   await page.goto('/#/expedicao'); await page.getByRole('button', { name: 'Nova solicitação' }).click(); const f = page.getByRole('dialog', { name: 'Solicitação de material' }); await f.getByLabel('Torre', { exact: true }).fill('1/1'); await f.getByRole('button', { name: 'Incluir volumes da torre' }).click(); await expect(f.getByRole('row')).toHaveCount(5); await expect(f.getByLabel('Quantidade, item 4')).toHaveValue('4'); await f.getByLabel('Local de entrega').fill(''); await f.getByRole('button', { name: 'Salvar solicitação' }).click(); const sheet = page.getByRole('dialog', { name: 'Solicitação 1 · OE-0001' }); await expect(sheet).toBeVisible();
   await sheet.getByRole('button', { name: 'Confirmar saída' }).click(); await page.getByRole('dialog', { name: 'Confirmar a saída?' }).getByRole('button', { name: 'Confirmar saída' }).click(); await expect(page.getByRole('alert')).toContainText('destino e placa');
   await sheet.getByRole('button', { name: 'Editar' }).click(); await page.getByLabel('Local de entrega').fill('Praça da torre 1/1'); await page.getByLabel('Placa').fill('abc1d23'); await page.getByRole('button', { name: 'Salvar solicitação' }).click(); await expect(page.getByRole('dialog', { name: 'Editar OE-0001' })).toBeHidden();
   await sheet.getByRole('button', { name: 'Confirmar saída' }).click(); await page.getByRole('dialog', { name: 'Confirmar a saída?' }).getByRole('button', { name: 'Confirmar saída' }).click(); await expect(page.getByText('Saída confirmada.')).toBeVisible();
-  await page.getByRole('button', { name: 'Registrar entrega' }).click(); await page.getByRole('button', { name: 'Entrega completa' }).click(); await expect(page.getByText('Entrega registrada.')).toBeVisible();
+  await page.getByRole('button', { name: 'Registrar chegada ao canteiro' }).click(); await page.getByRole('button', { name: 'Chegou tudo' }).click(); await expect(page.getByText('Chegada ao canteiro registrada.')).toBeVisible();
   expect((await sql("select state, count(*)::int n from volume_labels group by 1 order by 1"))).toEqual([{ state: 'delivered', n: 7 }, { state: 'stored', n: 2 }]);
 });
 
@@ -58,13 +58,13 @@ test('montagem é separada da logística e o painel reflete a operação', async
   await page.getByRole('button', { name: 'Liberar para montagem' }).click(); await page.getByRole('dialog', { name: 'Liberar torre' }).getByRole('button', { name: 'Liberar para montagem' }).click(); await expect(page.getByText('Torre 1/1 liberada.')).toBeVisible();
   await page.getByRole('button', { name: 'Apontar montagem' }).click(); const d = page.getByRole('dialog', { name: 'Apontar montagem' }); await d.getByLabel('Situação').selectOption('Em montagem'); await d.getByLabel('Início da montagem').fill('2026-01-10'); await d.getByLabel('Avanço físico').fill('40'); await d.getByLabel('Equipe').fill('Equipe A'); await d.getByLabel('Foto ou documento').setInputFiles('public/icone.svg'); await d.getByRole('button', { name: 'Salvar apontamento' }).click(); await expect(page.getByText('Apontamento salvo.')).toBeVisible();
   await page.getByRole('tab', { name: 'Montagem' }).click(); await expect(page.getByRole('dialog')).toContainText('Equipe A'); await expect(page.getByRole('button', { name: 'icone.svg' })).toBeVisible();
-  await page.goto('/#/'); await expect(page.getByText('Volumes recebidos')).toBeVisible(); await expect(page.locator('dl').first()).toContainText('1 em montagem');
+  await page.goto('/#/dashboard'); await expect(page.getByText('Volumes recebidos')).toBeVisible(); await expect(page.locator('dl').first()).toContainText('Em montagem1');
 });
 
 test('telas cheias para conferência visual', async ({ page }) => {
-  for (const [n, u] of [['30-dashboard', ''], ['31-lista', 'projetos/lista'], ['32-matrizes', 'projetos/matrizes'], ['33-composicao', 'composicao'], ['33-status', 'composicao/status'], ['34-volumes', 'composicao/volumes'], ['35-regras', 'composicao/regras'], ['36-operacao', 'operacao'], ['37-estoque', 'estoque?filtro='], ['38-saldo', 'estoque/saldo'], ['39-locais', 'estoque/locais'], ['40-expedicao', 'expedicao'], ['41-montagem', 'montagem']]) {
+  for (const [n, u] of [['30-dashboard', 'dashboard'], ['30-ambiente', 'ambiente'], ['30-ambiente-3d', 'ambiente/3d'], ['31-lista', 'projetos/lista'], ['32-matrizes', 'projetos/matrizes'], ['33-composicao', 'composicao'], ['33-grade', 'ambiente/grade'], ['34-volumes', 'composicao/volumes'], ['35-regras', 'composicao/regras'], ['36-operacao', 'operacao'], ['37-estoque', 'estoque?filtro='], ['38-material', 'estoque'], ['39-locais', 'estoque/locais'], ['40-expedicao', 'expedicao'], ['41-montagem', 'montagem']]) {
     await page.goto('/#/' + u); await page.waitForTimeout(700); await shot(page, n);
   }
-  await page.goto('/#/composicao'); await page.getByRole('button', { name: 'Torre 1/2,' }).click(); await page.waitForTimeout(500); await shot(page, '42-ficha');
+  await page.goto('/#/ambiente/grade'); await page.getByRole('button', { name: 'Torre 1/2,' }).click(); await page.waitForTimeout(500); await shot(page, '42-ficha');
   await page.goto('/#/composicao/regras'); await page.getByRole('row', { name: 'XE1' }).getByRole('button').click(); await page.waitForTimeout(500); await shot(page, '43-regras-tipo');
 });

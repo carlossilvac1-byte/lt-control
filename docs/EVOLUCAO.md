@@ -1,0 +1,46 @@
+# LT Control: diagnóstico, arquitetura e regras
+
+## 1. Diagnóstico do sistema anterior
+
+| Área | Como funcionava | Decisão |
+|---|---|---|
+| Base técnica: React, TypeScript, Supabase com RLS, funções transacionais, testes automáticos | Adequada | Mantida |
+| Lista de construção, matrizes, revisões, regras, prévia de importação | Adequada | Mantida, agora em Composição de Torres |
+| Rastreabilidade por volume, livro de movimentações sem edição | Adequada | Mantida e ampliada com chegada ao canteiro e consumo |
+| Aptidão para montagem | Calculada no navegador, a partir do saldo | Corrigida: calculada e gravada no banco, por torre |
+| Torres pendentes | Compartilhavam o mesmo saldo no texto do que faltava | Corrigido: cada volume é destinado a uma torre só |
+| Material entregue no canteiro | Era a última etapa; não havia consumo | Corrigido: consumo é etapa própria |
+| Estoque | Saldo só de volumes de torre, separado da lista de volumes | Corrigido: consolidado de todo material, somado dos mesmos volumes |
+| Ambiente 3D/4D | Quatro telas; torre escolhida uma a uma; trecho de 10 torres | Reorganizado em uma tela com a linha inteira |
+| Situação da torre | Nomes e cores diferentes em cada tela | Unificada em uma consulta do banco |
+| Navegação | Dashboard como entrada; engenharia misturada a cadastro | Reorganizada em nove módulos |
+
+## 2. Regras da aptidão
+
+1. As torres são percorridas na ordem da linha. Têm prioridade as que estão em montagem ou montadas e as que já têm todo o material destinado.
+2. A torre que fecha com o saldo leva os volumes dela. A que não fecha não leva nada nessa volta.
+3. O que sobra é dividido entre as pendentes, na mesma ordem.
+4. Só conta volume no pátio, sem divergência e sem reserva para outra torre. O que já saiu para uma torre pertence a ela.
+5. Nas estaiadas, o pino entra na conta quando a posição está cadastrada no controle de stubs.
+
+O cálculo roda no fim de cada transação que mexe em volumes, reservas, composição, montagem ou pinos, e grava `tower_aptitude`. Ninguém altera essa tabela pela tela.
+
+**Situação:** concluída e em montagem vêm do apontamento; apta, do cálculo; com pendência quando já há material para a torre e falta algum; não iniciada quando não há material ou composição calculada.
+
+**Falta que impede e material destinado a outra torre** são coisas diferentes: a primeira não é atendida nem pelo saldo livre; na segunda há volume no pátio, mas ele foi para uma torre anterior na linha.
+
+## 3. Etapas do material
+
+Recebido → armazenado → reservado → separado → em trânsito → no canteiro → consumido. Saída não é consumo. Concluir a montagem de uma torre consome os volumes dela que estão no canteiro; reabrir desfaz, com registro. Cabos, isoladores e fixadores são consumidos em Estoque e Pátio > Por volume > Ajustar.
+
+Em qualquer material: recebido = disponível + reservado + com divergência + em trânsito + no canteiro + consumido.
+
+## 4. Linha do tempo
+
+Usa datas de recebimento dos volumes que atendem cada torre, saídas, chegadas e apontamentos. A disponibilidade de uma torre é a data do último recebimento que a completou, dentro da alocação atual. Nada é estimado.
+
+## 5. Limitações
+
+- O 3D usa altura, extensão, pernas e mastros de cada torre. Largura do corpo, mísulas e estais são ilustrativos até a engenharia informar as medidas do tipo em Regras por tipo. A treliça é sempre ilustrativa.
+- O terreno do 3D é uma faixa que liga as cotas das torres da lista. Não é levantamento topográfico.
+- Mapa e satélite vêm de serviços externos, que recebem a região consultada. A Grade e o 3D não usam serviço externo.

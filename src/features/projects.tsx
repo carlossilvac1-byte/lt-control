@@ -1,22 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
-import { Tabs } from '../components/common';
+import { useSearchParams } from 'react-router-dom';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { Badge, Button, Drawer, Field, FormError, Modal, PageTitle, State, useFeedback } from '../components/ui';
+import { Badge, Button, Drawer, Field, FormError, Modal, State, useFeedback } from '../components/ui';
 import { run, useCompanies, useOptions, useProjects, useSave } from '../lib/api';
 import { CRS, crsLabel, date, dateTime, num, parseDecimal, plain } from '../lib/format';
 import { useCan, useCurrentProject, useMe } from '../lib/session';
 import { supabase } from '../lib/supabase';
 import type { Contact, Project } from '../lib/types';
 import { CompanyForm } from './companies';
-import { ConstructionLists, Matrices } from './engineering';
 
-export function ProjectsModule() {
-  const { tab = '' } = useParams();
-  return <><PageTitle title="Projetos e Engenharia" /><Tabs base="/projetos" items={[['', 'Projetos'], ['lista', 'Lista de construção'], ['matrizes', 'Matrizes de embalagem']]} />{tab === 'lista' ? <ConstructionLists /> : tab === 'matrizes' ? <Matrices /> : <Projects />}</>;
-}
-
-function Projects() {
+export function Projects() {
   const { data, isLoading, error, refetch } = useProjects();
   const { data: options = [] } = useOptions();
   const { data: companies = [] } = useCompanies();
