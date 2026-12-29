@@ -9,7 +9,7 @@ const not = (c: string, ...t: string[]) => !t.some((x) => c.includes(x));
 // Reconhecimento por nome de cabeçalho. O usuário confere e pode trocar qualquer coluna antes de confirmar.
 export const FIELDS: FieldDef[] = [
   { key: 'number', label: 'Número da torre', kind: 'text', required: true, rule: (c) => has(c, 'NUMERO DAS ESTRUTURAS', 'PROJETO') || ['ESTRUTURA', 'TORRE', 'NUMERO', 'NUMERO DA TORRE'].includes(c) },
-  { key: 'type', label: 'Tipo da torre', kind: 'text', required: true, rule: (c) => (c.endsWith('> TIPO') && has(c, 'ESTRUTURA') && not(c, 'FUNDAC')) || ['TIPO', 'TIPO DA TORRE'].includes(c) },
+  { key: 'type', label: 'Tipo da torre', kind: 'text', required: true, rule: (c) => (/> TIPO( DA (TORRE|ESTRUTURA))?$/.test(c) && has(c, 'ESTRUTURA') && not(c, 'FUNDAC')) || ['TIPO', 'TIPO DA TORRE'].includes(c) },
   { key: 'usefulHeight', label: 'Altura útil (m)', kind: 'number', rule: (c) => has(c, 'ALTURA UTIL') },
   { key: 'height', label: 'Altura total (m)', kind: 'number', rule: (c) => has(c, 'ALTURA TOTAL') || c === 'ALTURA' },
   { key: 'mastE', label: 'Altura do mastro E (m)', kind: 'number', rule: (c) => has(c, 'ALTURA DO MASTRO', '"E"') },
