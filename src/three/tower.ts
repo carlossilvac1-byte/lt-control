@@ -13,6 +13,9 @@ export const measured = (family: string, s: Shape | null | undefined) => Boolean
  */
 export type Part = 'Torre básica' | 'Extensão' | 'Perna' | 'Mastro' | 'Cabo';
 export type Bar = { a: THREE.Vector3; b: THREE.Vector3; r: number; part: Part };
+/* Seções da torre que faltam viram contorno. Na estaiada, o mastro só acende com todas as partes dele. "*" é a torre sem nada disponível. */
+const STAGE: Record<Part, string[]> = { 'Torre básica': ['base'], 'Extensão': ['extension'], Perna: ['leg'], Mastro: ['base', 'extension', 'mast', 'pin'], Cabo: [] };
+export const missingParts = (ghost: string) => { const lost = ghost.split(','); return (p: Part) => ghost === '*' || STAGE[p].some((s) => lost.includes(s)); };
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const CORNERS = [[-1, 1], [1, 1], [1, -1], [-1, -1]];
 

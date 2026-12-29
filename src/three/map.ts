@@ -3,7 +3,7 @@ import worker from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import * as THREE from 'three';
 import type { Tower } from '../lib/ops';
-import { towerBars, towerMesh, type Part, type Shape } from './tower';
+import { missingParts, towerBars, towerMesh, type Shape } from './tower';
 
 setWorkerUrl(new URL(worker, document.baseURI).href);
 export type MapItem = { t: Tower; lng: number; lat: number; z: number | null; total: number | null; shape?: Shape | null } & Look;
@@ -64,10 +64,8 @@ export function mapScene(el: HTMLElement, list: MapItem[], cb: MapEvents) {
     pillars.instanceMatrix.needsUpdate = true; if (pillars.instanceColor) pillars.instanceColor.needsUpdate = true; halo.instanceMatrix.needsUpdate = true; if (halo.instanceColor) halo.instanceColor.needsUpdate = true; pillars.visible = show.pillars; halo.visible = show.pillars && !show.light;
     const core = pillars.material as THREE.MeshBasicMaterial; core.blending = show.light ? THREE.NormalBlending : THREE.AdditiveBlending; core.opacity = z > 15 ? 0.22 : z > 13 ? 0.45 : 0.72; (halo.material as THREE.MeshBasicMaterial).opacity = z > 15 ? 0.06 : z > 13 ? 0.12 : 0.2;
   }
-  /* Seções da torre que faltam viram contorno. Na estaiada, o mastro só acende com todas as partes dele. */
-  const STAGE: Record<Part, string[]> = { 'Torre básica': ['base'], 'Extensão': ['extension'], Perna: ['leg'], Mastro: ['base', 'extension', 'mast', 'pin'], Cabo: [] };
   function body(x: MapItem) {
-    const g = new THREE.Group(), built = towerBars(x.t, x.total, x.shape), lost = x.ghost.split(','); if (built) { const bars = built.bars.map((b) => ({ ...b, r: b.r * 1.7 })), off = (p: Part) => x.ghost === '*' || STAGE[p].some((s) => lost.includes(s)); const on = bars.filter((b) => !off(b.part)), out = bars.filter((b) => off(b.part)); if (on.length) g.add(towerMesh(on, (p) => (p === 'Cabo' ? '#a9b8d0' : '#f3f6fb'))); if (out.length) { const m = towerMesh(out.map((b) => ({ ...b, r: b.r * 0.8 })), () => '#8f9bff'); const mat = m.material as THREE.MeshStandardMaterial; mat.transparent = true; mat.opacity = 0.42; mat.depthWrite = false; mat.emissive.set('#3a46b0'); g.add(m); } }
+    const g = new THREE.Group(), built = towerBars(x.t, x.total, x.shape), off = missingParts(x.ghost); if (built) { const bars = built.bars.map((b) => ({ ...b, r: b.r * 1.7 })); const on = bars.filter((b) => !off(b.part)), out = bars.filter((b) => off(b.part)); if (on.length) g.add(towerMesh(on, (p) => (p === 'Cabo' ? '#a9b8d0' : '#f3f6fb'))); if (out.length) { const m = towerMesh(out.map((b) => ({ ...b, r: b.r * 0.8 })), () => '#8f9bff'); const mat = m.material as THREE.MeshStandardMaterial; mat.transparent = true; mat.opacity = 0.42; mat.depthWrite = false; mat.emissive.set('#3a46b0'); g.add(m); } }
     const ring = new THREE.Mesh(new THREE.RingGeometry(12, 15, 40).rotateX(-Math.PI / 2).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: x.color, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide })); ring.renderOrder = -1; g.add(ring); return { g, built };
   }
   const skin = (x: MapItem) => `${x.color}|${x.ghost}`;

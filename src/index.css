@@ -45,6 +45,8 @@
 .immersive .text-white, .immersive .bg-red-700 { color: #fff; } .immersive .bg-red-700 { background: #b4232f; }
 .immersive .bg-brand-dark { background: #0b6e66; } .immersive .input { border-color: #3d4a6b; background: #111829; }
 .immersive .glass { background: #0f1729e8; border: 1px solid #2c3854; border-radius: 8px; box-shadow: 0 6px 20px #0006; }
+.immersive .cards-line > button { width: auto; display: flex; align-items: baseline; gap: 6px; padding: 4px 8px; min-width: 0; white-space: nowrap; } .immersive .cards-line > button > strong { margin-left: auto; font-size: 17px; line-height: 24px; } @media (max-width: 480px) { .immersive .cards-line > button { font-size: 11px; gap: 3px; padding: 4px 6px; } .immersive .cards-line > button > strong { font-size: 14px; } }
+.immersive .cards-line > button > strong + span { display: none; }
 .immersive .dock { background: #0f1729; }
 .immersive .hud { position: absolute; z-index: 500; pointer-events: none; } .immersive .hud > * , .immersive .hud.glass { pointer-events: auto; }
 .immersive .maplibregl-ctrl-bottom-right { bottom: 62px; } .immersive .maplibregl-ctrl-bottom-left { bottom: 62px; left: 250px; } .immersive.timed .maplibregl-ctrl-bottom-right { bottom: 160px; } .immersive.timed .maplibregl-ctrl-bottom-left { display: none; } .immersive .maplibregl-ctrl-group { background: #0f1729; border: 1px solid #2c3854; } .immersive .maplibregl-ctrl-group button + button { border-color: #2c3854; } .immersive .maplibregl-ctrl-icon { filter: invert(1); } .immersive .maplibregl-ctrl-scale { background: #0f1729b3; border-color: #a9b5cb; color: #eef2f9; }
