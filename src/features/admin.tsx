@@ -111,7 +111,6 @@ function Roles() {
 const DOMAINS: Record<string, { label: string; stages: Record<string, string> }> = {
   project_status: { label: 'Situação do projeto', stages: { planned: 'Planejado', active: 'Em andamento', suspended: 'Suspenso', closed: 'Concluído' } },
   shipment_status: { label: 'Situação da expedição', stages: { preparing: 'Em preparação', picking: 'Em separação', waiting_load: 'Aguardando carregamento', loaded: 'Carregado', in_transit: 'Em trânsito', delivered: 'Entregue', divergent: 'Com divergência' } },
-  assembly_status: { label: 'Situação da montagem', stages: { not_started: 'Não iniciada', waiting_material: 'Aguardando materiais', material_available: 'Materiais disponíveis', released: 'Liberada', in_progress: 'Em montagem', done: 'Concluída', pending_issue: 'Com pendência' } },
   material_category: { label: 'Grupos de materiais', stages: { base: 'Torre básica', extension: 'Extensão', leg: 'Perna', mast: 'Mastro', stub: 'Stub', pin: 'Pinos', hardware: 'Ferragens', other: 'Outros' } },
   location_kind: { label: 'Tipos de local no pátio', stages: { street: 'Rua', block: 'Quadra', position: 'Posição', open_area: 'Área aberta', special_area: 'Área especial' } },
 };

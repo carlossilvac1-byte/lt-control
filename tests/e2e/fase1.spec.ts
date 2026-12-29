@@ -52,8 +52,8 @@ test('administrador cadastra projeto com lotes, empresas e responsável', async 
   await page.getByLabel('Extensão (km)').fill('1.258,4');
   await page.getByRole('button', { name: 'Salvar projeto' }).click();
   await expect(page.getByRole('alert')).toContainText('pelo menos um lote');
-  await page.getByLabel('Código do lote 1').fill('Lote 1');
-  await page.getByRole('button', { name: 'Adicionar lote' }).click(); await page.getByLabel('Código do lote 2').fill('Lote 2');
+  await page.getByLabel('Código do trecho 1').fill('Lote 1');
+  await page.getByRole('button', { name: 'Adicionar trecho' }).click(); await page.getByLabel('Código do trecho 2').fill('Lote 2');
   await page.getByRole('button', { name: 'Adicionar responsável' }).click(); await page.getByLabel('Nome do responsável 1').fill('Responsável Exemplo');
   await page.getByLabel('Sistema de referência').selectOption({ label: 'SIRGAS 2000 / UTM 23S (EPSG:31983)' });
   await page.getByRole('button', { name: 'Salvar projeto' }).click();
@@ -78,7 +78,7 @@ test('edição simultânea não sobrescreve a de outra pessoa', async ({ page })
   await expect(page.getByRole('alert')).toContainText('alterado por outra pessoa');
   await page.getByRole('button', { name: 'Cancelar' }).click(); await page.getByRole('button', { name: 'Descartar' }).click();
   await page.reload(); await page.getByRole('button', { name: 'EXEMPLO-01' }).click(); await page.getByRole('button', { name: 'Editar' }).click();
-  await page.getByLabel('Remover lote Lote 2').click(); await page.getByRole('button', { name: 'Salvar projeto' }).click();
+  await page.getByLabel('Remover trecho Lote 2').click(); await page.getByRole('button', { name: 'Salvar projeto' }).click();
   await expect(page.getByText('Projeto atualizado.')).toBeVisible();
   expect((await sql('select name, notes, (select count(*)::int from lots) l from projects'))[0]).toEqual({ name: 'Projeto de exemplo para teste', notes: 'alterado por outra pessoa', l: 1 });
 });

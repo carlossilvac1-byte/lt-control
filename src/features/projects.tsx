@@ -41,7 +41,7 @@ export function Projects() {
         </div>
         <State loading={isLoading} error={error} retry={refetch}
           empty={!rows.length && (data?.length ? 'Nenhum projeto corresponde ao filtro.' : me?.is_admin ? 'Nenhum projeto cadastrado. Use “Novo projeto” para começar.' : 'Você ainda não está vinculado a nenhum projeto.')}>
-          <DataTable rows={rows} exportName="Projetos" onRow={(p) => setParams({ id: p.id })} cols={[{ key: 'c', label: 'Código', value: (p) => p.code }, { key: 'n', label: 'Projeto', value: (p) => p.name, className: 'min-w-56' }, { key: 'l', label: 'Lotes', value: (p) => p.lots.map((l) => l.code).join(', ') }, { key: 'kv', label: 'Tensão (kV)', num: true, value: (p) => (p.voltage_kv == null ? null : Number(p.voltage_kv)) }, { key: 'km', label: 'Extensão (km)', num: true, value: (p) => (p.length_km == null ? null : Number(p.length_km)) },
+          <DataTable rows={rows} exportName="Projetos" onRow={(p) => setParams({ id: p.id })} cols={[{ key: 'c', label: 'Código', value: (p) => p.code }, { key: 'n', label: 'Projeto', value: (p) => p.name, className: 'min-w-56' }, { key: 'l', label: 'Lotes e trechos', value: (p) => p.lots.map((l) => l.code).join(', ') }, { key: 'kv', label: 'Tensão (kV)', num: true, value: (p) => (p.voltage_kv == null ? null : Number(p.voltage_kv)) }, { key: 'km', label: 'Extensão (km)', num: true, value: (p) => (p.length_km == null ? null : Number(p.length_km)) },
             { key: 'b', label: 'Construtora', value: (p) => company(p.contractor_id) }, { key: 'e', label: 'Término previsto', value: (p) => p.planned_end }, { key: 's', label: 'Situação', value: (p) => statuses.find((o) => o.id === p.status_id)?.label, render: badge }]} />
         </State>
       </div>
@@ -66,7 +66,7 @@ function Details({ p, badge, company, onClose, onEdit }: { p: Project; badge: Re
         <Row k="Extensão" v={p.length_km && `${num(p.length_km)} km`} /><Row k="Concessionária" v={company(p.concessionaire_id)} /><Row k="Construtora" v={company(p.contractor_id)} />
         <Row k="Início previsto" v={date(p.planned_start)} /><Row k="Término previsto" v={date(p.planned_end)} />
         <Row k="Sistema de referência" v={p.crs_epsg ? <>{crsLabel(p.crs_epsg)}<br /><span className="text-muted">Confirmado em {dateTime(p.crs_confirmed_at!)}</span></> : <span className="text-amber-800">Não confirmado</span>} /></dl>
-      <H>Lotes</H>
+      <H>Lotes e trechos</H>
       <ul>{p.lots.map((l) => <li key={l.id} className="py-1"><strong>{l.code}</strong> {l.name}{l.contractor_id && <span className="text-muted"> · {company(l.contractor_id)}</span>}</li>)}</ul>
       <H>Responsáveis</H>
       {p.project_contacts.length ? <ul>{p.project_contacts.map((c, i) => <li key={i} className="py-1"><strong>{c.name}</strong>{c.job_title && ` · ${c.job_title}`}<br /><span className="text-muted">{[c.email, c.phone].filter(Boolean).join(' · ')}</span></li>)}</ul> : <p className="text-muted">Nenhum responsável cadastrado.</p>}
@@ -116,8 +116,8 @@ function ProjectForm({ project: p, onClose }: { project?: Project; onClose: () =
     const usedLots = lots.filter((l) => l.id || l.code.trim() || l.name.trim());
     const problem = voltage === null ? 'Tensão inválida. Use apenas números, por exemplo 500.'
       : length === null ? 'Extensão inválida. Use apenas números, por exemplo 258,4.'
-      : !usedLots.length ? 'Informe pelo menos um lote.'
-      : usedLots.some((l) => !l.code.trim()) ? 'Informe o código de todos os lotes.'
+      : !usedLots.length ? 'Informe pelo menos um lote ou trecho.'
+      : usedLots.some((l) => !l.code.trim()) ? 'Informe o código de todos os trechos.'
       : crsChanged && !crsOk ? 'Marque a confirmação do sistema de referência ou deixe o campo como não confirmado.' : '';
     setInvalid(problem);
     if (problem) return;
@@ -156,17 +156,17 @@ function ProjectForm({ project: p, onClose }: { project?: Project; onClose: () =
             <Field label="Término previsto" className="sm:col-span-3">{(id) => <input id={id} type="date" min={f.planned_start} className="input" value={f.planned_end} onChange={set('planned_end')} />}</Field>
           </div>
 
-          <fieldset className={section}><legend className="sr-only">Lotes</legend>
-            <div className="flex items-center justify-between mb-2"><h3 className="font-semibold">Lotes</h3><Button variant="ghost" onClick={() => setLots([...lots, emptyLot])}><Plus size={15} />Adicionar lote</Button></div>
+          <fieldset className={section}><legend className="sr-only">Lotes e trechos</legend>
+            <div className="flex items-center justify-between mb-2"><h3 className="font-semibold">Lotes e trechos</h3><Button variant="ghost" onClick={() => setLots([...lots, emptyLot])}><Plus size={15} />Adicionar trecho</Button></div><p className="text-muted mb-2">Lote dividido em trechos: uma linha para cada um. Cada trecho recebe a própria lista de construção. O estoque do Hub é um só para o projeto.</p>
             <div className="space-y-2">{lots.map((l, i) => {
               const upd = (k: keyof LotDraft) => (e: { target: { value: string } }) => setLots(lots.map((x, n) => (n === i ? { ...x, [k]: e.target.value } : x)));
               return (
                 <div key={i} className="grid grid-cols-[110px_1fr_36px] sm:grid-cols-[130px_1fr_1fr_36px] gap-2">
-                  <input aria-label={`Código do lote ${i + 1}`} placeholder="Código" className="input" value={l.code} onChange={upd('code')} />
-                  <input aria-label={`Descrição do lote ${i + 1}`} placeholder="Descrição" className="input" value={l.name} onChange={upd('name')} />
-                  <select aria-label={`Construtora do lote ${i + 1}`} className="input max-sm:row-start-2 max-sm:col-span-2" value={l.contractor_id} onChange={upd('contractor_id')}>
+                  <input aria-label={`Código do trecho ${i + 1}`} placeholder="Código" className="input" value={l.code} onChange={upd('code')} />
+                  <input aria-label={`Descrição do trecho ${i + 1}`} placeholder="Descrição" className="input" value={l.name} onChange={upd('name')} />
+                  <select aria-label={`Construtora do trecho ${i + 1}`} className="input max-sm:row-start-2 max-sm:col-span-2" value={l.contractor_id} onChange={upd('contractor_id')}>
                     <option value="">Mesma construtora do projeto</option>{companies.filter((c) => c.kinds.includes('contractor')).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-                  <button type="button" aria-label={`Remover lote ${l.code || i + 1}`} className="rounded text-muted hover:bg-canvas hover:text-red-700 grid place-items-center" onClick={() => setLots(lots.filter((_, n) => n !== i))}><Trash2 size={16} /></button>
+                  <button type="button" aria-label={`Remover trecho ${l.code || i + 1}`} className="rounded text-muted hover:bg-canvas hover:text-red-700 grid place-items-center" onClick={() => setLots(lots.filter((_, n) => n !== i))}><Trash2 size={16} /></button>
                 </div>);
             })}</div>
           </fieldset>

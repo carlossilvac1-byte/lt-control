@@ -20,7 +20,7 @@ const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000,
 
 /** Endereços da organização anterior continuam valendo, para favoritos e links já enviados. */
 const MOVED: Record<string, (tab: string) => string> = {
-  operacao: (t) => `/recebimento${t && `/${t}`}`, 'ambiente-3d': (t) => (t === 'patio' ? '/estoque/patio' : '/ambiente'), projetos: (t) => `/administracao${t && `/${t}`}`, montagem: () => '/estoque/torres?ver=montagem', expedicao: () => '/saida',
+  operacao: (t) => `/recebimento${t && `/${t}`}`, 'ambiente-3d': (t) => (t === 'patio' ? '/estoque/patio' : '/ambiente'), projetos: (t) => `/administracao${t && `/${t}`}`, montagem: () => '/estoque/torres', expedicao: () => '/saida',
   composicao: (t) => (t === 'quadro' ? '/estoque/torres?ver=quadro' : t === 'volumes' ? '/estoque/estrutura' : t ? `/administracao/${t}` : '/estoque/torres') };
 function Moved({ from }: { from: string }) { const { tab = '' } = useParams(); const { search } = useLocation(); const [to, own] = MOVED[from](tab).split('?'); return <Navigate to={{ pathname: to, search: [own, search.slice(1)].filter(Boolean).join('&') }} replace />; }
 

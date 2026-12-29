@@ -49,6 +49,9 @@ function header(sheet: Sheet) {
     if (v !== undefined && (NUMBER.test(String(v).trim()) || normalize(v) === 'PORTICO')) { first = r; break search; }
   }
   if (!first) return null;
+  // Pórtico ou subestação com nome próprio na primeira linha: a linha de cima já é dado se traz várias medidas.
+  const measures = (r: number) => [...(sheet.rows.get(r)?.values() ?? [])].filter((v) => typeof v === 'number' || /^-?\d+[.,]\d+$/.test(String(v).trim())).length;
+  while (first > 2 && measures(first - 1) >= 5) first--;
   const width = Math.min(sheet.maxCol, MAX_COL);
   let start = 0;
   for (let r = 1; r < first && !start; r++) for (let c = 1; c <= width; c++) {
@@ -104,6 +107,7 @@ export function readConstructionList(data: Uint8Array, sheetName?: string, manua
   if (manualMap) base.map = manualMap;
   else for (const f of FIELDS) { const col = base.columns.find((c) => !used.has(c.index) && f.rule(c.path)); if (col) { base.map[f.key] = col.index; used.add(col.index); } }
   for (const f of FIELDS) if (f.required && !base.map[f.key]) base.issues.push({ level: 'error', where: 'Colunas', text: `Indique a coluna de "${f.label}".` });
+  if (base.map.type && base.map.type === base.map.number) base.issues.push({ level: 'error', where: 'Colunas', text: 'O tipo está na mesma coluna do número da torre. Escolha a coluna do tipo.' });
   if (base.issues.some((i) => i.level === 'error')) return base;
 
   const seen = new Map<string, number>();

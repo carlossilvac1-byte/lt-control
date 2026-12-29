@@ -20,4 +20,4 @@ O documento completo, com conflitos, regras do motor e critérios de validação
 - **Serviços externos do mapa:** com o datum confirmado, o navegador pede imagens à Esri e relevo ao Terrain Tiles (AWS), que passam a conhecer a região consultada. Nenhum dado de torre é enviado.
 - **Relatórios:** montados no navegador com as mesmas linhas da tela (`src/reports`), sem serviço externo.
 - **Lançamentos:** `register_entries` grava uma NF por categoria. Ferragem com volume da matriz vira um volume físico por unidade; cabos, isoladores, fixadores e stubs entram como lote com quantidade. Saída parcial divide o lote (`split_from`), conservando quantidade e peso, sempre do mais antigo para o mais novo.
-- **Stubs:** cadastro por posição em `stub_items`; a posição com menos peças limita os stubs montáveis e as torres aptas.
+- **Stubs e pinos:** posições em `stub_items`; mastros e pinos por mastro no tipo de torre. O resultado por torre fica em `tower_civil`.

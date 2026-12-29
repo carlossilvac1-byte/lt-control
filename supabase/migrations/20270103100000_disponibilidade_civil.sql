@@ -261,6 +261,25 @@ do $x$ begin perform private.patch('public.confirm_construction_list(uuid,uuid,j
 -- Lista com colunas de perna em que o tipo não tem perna nem extensão: é estaiada.
 do $x$ begin perform private.patch('public.confirm_construction_list(uuid,uuid,jsonb,jsonb,jsonb,uuid)', 'bool_or((x->>''mastE'') is not null and (x->>''legA'') is null) guyed', 'bool_or((x->>''mastE'') is not null and (x->>''legA'') is null) or (coalesce(p_meta->''columns'',''{}'') ? ''legA'' and bool_and((x->>''legA'') is null and (x->>''legB'') is null and (x->>''extension'') is null and (x->>''usefulHeight'') is not null)) guyed'); end $x$;
 
+-- ================================================================ lote com mais de um trecho
+-- Cada trecho é uma linha de "lots", com a própria lista de construção; estoque e saldo são do projeto. A numeração recomeça em cada trecho,
+-- então torre de mesmo número em trechos diferentes leva o código do trecho no nome.
+create index on public.towers (project_id, upper(number));
+create function private.tower_name(p_tower uuid) returns text language sql stable security definer set search_path = '' as $$
+  select t.number || case when exists (select 1 from public.towers o where o.project_id = t.project_id and upper(o.number) = upper(t.number) and o.lot_id <> t.lot_id) then ' (' || l.code || ')' else '' end
+    from public.towers t join public.lots l on l.id = t.lot_id where t.id = p_tower $$;
+revoke all on function private.tower_name(uuid) from public, anon, authenticated;
+do $$ declare f record; d text; begin
+  for f in select p.oid, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('assembly_report','label_sheet','movements_report','revision_changes','search_labels','set_tower_plans','shipments_overview','towers_overview') loop
+    d := pg_get_functiondef(f.oid); if d !~ '\mt\.number' then raise exception 'Número da torre não encontrado em %.', f.proname; end if;
+    d := regexp_replace(d, '\mt\.number', 'private.tower_name(t.id)', 'g');
+    if f.proname = 'towers_overview' then d := replace(d, '''lot'', lo.code', '''short'', t.number, ''lot'', lo.code'); end if;
+    execute d;
+  end loop;
+end $$;
+-- Pino pode entrar sem tipo de torre: o saldo é do projeto.
+do $x$ begin perform private.patch('public.register_entries(jsonb)', 'v_info->>''type'' is null or v_info->>''position'' is null', '(v_info->>''type'' is null and v_info->>''position'' !~* ''^ *PINO'') or v_info->>''position'' is null'); end $x$;
+
 drop function public.assembly_potential(uuid); -- cálculo antigo, sem uso desde o motor de aptidão
 drop function private.patch(regprocedure, text, text);
 revoke all on function private.civil_base(uuid) from public, anon, authenticated;

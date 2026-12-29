@@ -21,7 +21,7 @@
 2. A torre que fecha com o saldo leva os volumes dela. A que não fecha não leva nada nessa volta.
 3. O que sobra é dividido entre as pendentes, na mesma ordem.
 4. Só conta volume no pátio, sem divergência e sem reserva para outra torre. O que já saiu para uma torre pertence a ela.
-5. Nas estaiadas, o pino entra na conta quando a posição está cadastrada no controle de stubs.
+5. Nas estaiadas, o pino entra sempre na conta, pela quantidade de mastros.
 
 O cálculo roda no fim de cada transação que mexe em volumes, reservas, composição, montagem ou pinos, e grava `tower_aptitude`. Ninguém altera essa tabela pela tela.
 
@@ -95,3 +95,17 @@ Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres 
 **Apresentação da linha:** o ambiente tem duas leituras. *Material* usa a regra de cores acima; *Etapa* (`phaseOf`) mostra falta material, completa, programada, expedida, em montagem e concluída. "Programada" é a torre completa com data prevista; como a previsão não tem histórico, no 4D ela conta como completa. O sobrevoo percorre as torres visíveis, na ordem da linha, e para ao tocar no mapa. Em *Camadas* ficam o exagero do relevo e o tamanho das torres, que só mudam o desenho.
 
 **Três vistas:** `/ambiente` (3D Geográfico), `/ambiente/perfil` (Perfil Longitudinal) e `/ambiente/grade` (Grade de Estruturas). Filtros, leitura, data da linha do tempo e torre escolhida ficam na página e valem para as três. O perfil (`src/features/profile.tsx`) tem duas disposições: **em fileiras** (padrão, SVG, tantas torres por fileira quantas couberem) e **contínuo** (canvas, com faixa da linha inteira para andar e escolher trecho). As duas usam o mesmo gerador de barras do 3D (`towerBars`): parte escura é a que está completa, cinza é a que tem algum volume faltando; a barra mostra a situação na cor e o percentual no comprimento. As alturas seguem uma escala única; as distâncias não têm escala. Torre sem medidas na lista aparece como contorno tracejado com "?".
+
+## Fundação e montagem: duas contas de material
+
+- **Fundação** (`tower_civil`): stubs das autoportantes e pinos das estaiadas. **Montagem** (`tower_aptitude`): volumes da matriz mais os pinos. As duas saem da mesma passada (`private.refresh_aptitude`), com um único saldo de pinos: a torre apta para montagem leva os pinos dela, e o restante vai para as demais na ordem da linha. Cada peça conta para uma torre só.
+- **Mastros e pinos:** os mastros vêm das colunas da lista de construção; se a lista não traz, são informados uma vez por tipo (`set_tower_foundation`). Pinos por torre = mastros x pinos por mastro (1, salvo cadastro diferente). O campo "quantidade por stub" recusa totais do projeto.
+- **Saldo de pinos:** por modelo, sem dono. Pino sem o modelo pedido pela engenharia fica fora da conta e aparece como tal.
+- **Stubs:** por posição. A torre só fecha com todas as posições.
+- **Saída:** material enviado a uma torre conta para ela. O que sai sem torre definida deixa o saldo do Hub e continua atendendo torres, como expedido, na ordem do cálculo.
+- **Dado que falta** vira pendência cadastral (`issue`), nunca zero nem valor presumido.
+- **Execução da obra** não entra em nenhuma conta nem na interface. Os apontamentos antigos continuam gravados.
+
+## Lote com mais de um trecho
+
+Cada trecho é uma linha em `lots`, com a própria lista de construção; o estoque é do projeto. Torre de mesmo número em trechos diferentes recebe o código do trecho no nome (`private.tower_name`). A leitura da lista reconhece pórtico com nome próprio na primeira linha e recusa a coluna do tipo igual à do número. A mesma revisão pode ser relida: a leitura anterior fica como substituída.

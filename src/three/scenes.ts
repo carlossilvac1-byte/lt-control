@@ -34,7 +34,7 @@ export function lineScene(el: HTMLElement, cb: { pick: (id: string) => void; hov
   const heading = (i: number) => { const a = at[Math.max(0, i - 1)], b = at[Math.min(at.length - 1, i + 1)]; return new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize(); };
   const joined = (i: number) => i > 0 && items[i].t.lot === items[i - 1].t.lot;
   function model(i: number) {
-    const { t, p, shape, color } = items[i], d = heading(i), g = new THREE.Group(); g.position.copy(at[i]); g.rotation.y = Math.atan2(d.x, d.z); models.add(g); const built = towerBars(t, p.total, shape); const n = label(t.number, 7); n.position.set(0, (built?.top ?? 20) + 8, 0); g.add(n);
+    const { t, p, shape, color } = items[i], d = heading(i), g = new THREE.Group(); g.position.copy(at[i]); g.rotation.y = Math.atan2(d.x, d.z); models.add(g); const built = towerBars(t, p.total, shape); const n = label(t.short, 7); n.position.set(0, (built?.top ?? 20) + 8, 0); g.add(n);
     if (!built) return { g, mesh: null, arms: null }; const mesh = towerMesh(built.bars, () => color); mesh.userData.pick = t.id; g.add(mesh); g.updateMatrixWorld(true);
     return { g, mesh, arms: [-1, 0, 1].map((k) => g.localToWorld(new THREE.Vector3(k * built.arm.half * 0.85, built.arm.y - 5, 0))) };
   }

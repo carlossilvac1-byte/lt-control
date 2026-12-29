@@ -38,7 +38,7 @@ function Lists({ p }: { p: Project }) {
     <>
       {can('engineering.import', p.id) && <div className="mb-4"><Drop accept=".xlsx,.xlsm" busy={busy} onFile={read}><FileSpreadsheet className="mx-auto mb-2 text-brand-dark" /><strong>{busy ? 'Lendo a planilha' : 'Arraste a lista de construção ou clique para escolher'}</strong><br /><span className="text-muted">Excel .xlsx ou .xlsm. Nada é gravado antes da sua confirmação.</span></Drop></div>}
       <div className="panel"><State loading={isLoading} error={error} retry={refetch} empty={data && !data.revisions.length && 'Nenhuma lista importada.'}>
-        <DataTable rows={data?.revisions ?? []} exportName={`${p.code} revisões da lista`} cols={[{ key: 'l', label: 'Lote', value: (r) => p.lots.find((l) => l.id === r.lot_id)?.code }, { key: 'r', label: 'Revisão', value: (r) => r.revision, render: (r) => <strong>{r.revision}</strong> }, { key: 'd', label: 'Documento', value: (r) => r.document }, { key: 's', label: 'Situação', value: (r) => REV[r.status][0], render: (r) => <Badge color={REV[r.status][1]}>{REV[r.status][0]}</Badge> }, { key: 'n', label: 'Torres', num: true, value: (r) => (r.summary.added ?? 0) + (r.summary.changed ?? 0) + (r.summary.unchanged ?? 0) },
+        <DataTable rows={data?.revisions ?? []} exportName={`${p.code} revisões da lista`} cols={[{ key: 'l', label: 'Lote ou trecho', value: (r) => p.lots.find((l) => l.id === r.lot_id)?.code }, { key: 'r', label: 'Revisão', value: (r) => r.revision, render: (r) => <strong>{r.revision}</strong> }, { key: 'd', label: 'Documento', value: (r) => r.document }, { key: 's', label: 'Situação', value: (r) => REV[r.status][0], render: (r) => <Badge color={REV[r.status][1]}>{REV[r.status][0]}</Badge> }, { key: 'n', label: 'Torres', num: true, value: (r) => (r.summary.added ?? 0) + (r.summary.changed ?? 0) + (r.summary.unchanged ?? 0) },
           { key: 'm', label: 'Mudanças', value: change, render: (r) => (r.sequence === 1 ? change(r) : <button type="button" className="font-semibold text-brand-dark text-left" onClick={() => setOpen(r)}>{change(r)}</button>) }, { key: 'at', label: 'Confirmada em', value: (r) => r.at }, { key: 'by', label: 'Por', value: (r) => r.by }, { key: 'f', label: 'Arquivo', value: (r) => r.file, render: (r) => <Files files={[{ name: r.file, path: r.path }]} /> }]} /></State></div>
       {file && <ListReview p={p} source={file} current={data?.revisions ?? []} onClose={() => setFile(null)} />}
       {open && <Changes r={open} onClose={() => setOpen(null)} />}
@@ -66,6 +66,7 @@ function ListReview({ p, source, current, onClose }: { p: Project; source: { fil
     const l = readConstructionList(source.bytes, sheet, map); setList(l);
     if (!map) { setRevision(l.revision); setDoc(l.documentCode || doc); }
   };
+  const again = Boolean(effective && effective.revision === revision.trim() && effective.document === doc.trim());
   const issues = [...list.issues, ...list.structures.flatMap((s) => s.issues)];
   const errors = issues.filter((i) => i.level === 'error').length;
   const types = Object.entries(list.structures.reduce<Record<string, number>>((a, s) => ({ ...a, [s.type || 'Sem tipo']: (a[s.type || 'Sem tipo'] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
@@ -74,15 +75,16 @@ function ListReview({ p, source, current, onClose }: { p: Project; source: { fil
   const same = (s: ConstructionList['structures'][number]) => { const o = old.get(s.number)!; return o.type === s.type.toUpperCase() && o.ext === s.extension && o.height === s.usefulHeight && [s.legA, s.legB, s.legC, s.legD].every((v, i) => (o.legs?.[i] ?? null) === v) && [s.mastE, s.mastF].every((v, i) => (o.masts?.[i] ?? null) === v); };
   const added = list.structures.filter((s) => !old.has(s.number)), changed = list.structures.filter((s) => old.has(s.number) && !same(s));
   const now = new Set(list.structures.map((s) => s.number)), removed = [...old.keys()].filter((n) => !now.has(n));
+  const same0 = again && !added.length && !changed.length && !removed.length;
   const save = useSave(async () => rpc<Record<string, number>>('confirm_construction_list', { p_project: p.id, p_lot: lot, p_file: await upload(p.id, 'listas', source.file), p_expected: effective?.id ?? null,
-    p_meta: { revision: revision.trim(), document: doc.trim(), sheet: list.sheet, columns: list.map }, p_rows: list.structures }), ['ops']);
+    p_meta: { revision: revision.trim(), document: doc.trim(), sheet: list.sheet, columns: list.map, again }, p_rows: list.structures }), ['ops']);
   return (
-    <Modal title="Conferir lista de construção" width="960px" onClose={onClose} footer={<><Button onClick={onClose}>Cancelar importação</Button><Button variant="primary" busy={save.isPending} disabled={errors > 0 || !lot || !revision.trim() || !list.structures.length}
+    <Modal title="Conferir lista de construção" width="960px" onClose={onClose} footer={<><Button onClick={onClose}>Cancelar importação</Button><Button variant="primary" busy={save.isPending} disabled={errors > 0 || !lot || !revision.trim() || !list.structures.length || same0}
       onClick={() => save.mutate(undefined, { onSuccess: (r) => { notify(`Revisão ${revision} confirmada. ${calcText(r)}`); onClose(); } })}>Confirmar revisão</Button></>}>
       <FormError error={save.error} />
       <div className="grid sm:grid-cols-4 gap-4 mb-5">
         <Field label="Aba da planilha">{(id) => <select id={id} className="input" value={list.sheet} onChange={(e) => reread(e.target.value)}>{list.sheets.map((s) => <option key={s}>{s}</option>)}</select>}</Field>
-        <Field label="Lote">{(id) => <select id={id} className="input" value={lot} onChange={(e) => setLot(e.target.value)}><option value="">Selecione</option>{p.lots.map((l) => <option key={l.id} value={l.id}>{l.code}</option>)}</select>}</Field>
+        <Field label="Lote ou trecho">{(id) => <select id={id} className="input" value={lot} onChange={(e) => setLot(e.target.value)}><option value="">Selecione</option>{p.lots.map((l) => <option key={l.id} value={l.id}>{l.code}</option>)}</select>}</Field>
         <Field label="Revisão">{(id) => <input id={id} className="input" maxLength={20} value={revision} onChange={(e) => setRevision(e.target.value)} />}</Field>
         <Field label="Código do documento">{(id) => <input id={id} className="input" maxLength={80} value={doc} onChange={(e) => setDoc(e.target.value)} />}</Field>
       </div>
@@ -90,6 +92,7 @@ function ListReview({ p, source, current, onClose }: { p: Project; source: { fil
       <p className="text-muted mb-3">{types.map(([t, n]) => `${t}: ${n}`).join(' · ')}</p>
       {effective ? <div className="rounded bg-canvas p-3 mb-4"><strong>Em relação à revisão {effective.revision}:</strong> {qty(added.length, 'nova', 'novas')}, {changed.length} com mudança de tipo, altura, extensão, pernas ou mastros, {qty(removed.length, 'retirada', 'retiradas')}.
         {(changed.length > 0 || removed.length > 0) && <span className="block text-muted mt-1">{changed.length > 0 && `Alteradas: ${changed.slice(0, 12).map((s) => s.number).join(', ')}${changed.length > 12 ? ' e outras' : ''}. `}{removed.length > 0 && `Retiradas: ${removed.slice(0, 12).join(', ')}${removed.length > 12 ? ' e outras' : ''}.`}</span>}</div> : lot && <p className="mb-4 text-muted">Primeira lista deste lote.</p>}
+      {again && (same0 ? <p role="alert" className="mb-4 p-3 rounded bg-blue-50 text-blue-900">A revisão {revision} já foi importada neste trecho, e esta leitura é igual à vigente.</p> : <p className="mb-4 p-3 rounded bg-blue-50 text-blue-900">A revisão {revision} já está vigente neste trecho, com leitura diferente. Confirmar grava esta leitura e guarda a anterior como substituída.</p>)}
       <Issues items={issues} />
       {list.skipped.length > 0 && <p className="mt-3 text-muted">Linhas que não são torres e ficam de fora: {list.skipped.slice(0, 6).map((s) => `${s.text} (linha ${s.row})`).join(', ')}{list.skipped.length > 6 && ` e outras ${list.skipped.length - 6}`}.</p>}
       <button type="button" className="mt-4 font-semibold text-brand-dark" aria-expanded={columns} onClick={async () => { if (!fields.length) setFields((await import('../importers/constructionList')).FIELDS); setColumns(!columns); }}>{columns ? 'Ocultar colunas' : 'Conferir ou trocar as colunas reconhecidas'}</button>

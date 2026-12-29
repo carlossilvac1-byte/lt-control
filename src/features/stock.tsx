@@ -9,7 +9,6 @@ import { date, dateTime, num, plain, qty as count } from '../lib/format';
 import { rpc, useDetail, useLabels, useLocations, useTowers, useVolumes, type Label, type Location } from '../lib/ops';
 import { useQuery } from '@tanstack/react-query';
 import { holdings, useStockSummary, type StockRow, type TowerMaterials } from '../lib/logistics';
-import { Assembly } from './assembly';
 import { Board } from './board';
 import { VolumeItems } from './composition';
 import { TowerStatus } from './mountable';
@@ -25,11 +24,11 @@ export function Stock() {
   return <><PageTitle title="Estoque e Pátio" text="O que temos, onde está e para qual torre serve. Todo saldo vem das movimentações." base="/estoque" tabs={TABS} />
     <WithProject>{(p) => tab === 'locais' ? <Locations key={p.id} p={p} /> : tab === 'patio' ? <Yard key={p.id} p={p} /> : tab === 'movimentacoes' ? <Moves key={p.id} p={p} /> : tab === 'torres' ? <Towers key={p.id} p={p} /> : tab === 'estrutura' ? <Structure key={p.id} p={p} /> : units ? <div className="panel"><Labels key={`${p.id}${params.get('q') ?? ''}|${params.get('filtro') ?? ''}`} p={p} /></div> : <Balance key={p.id} p={p} />}</WithProject></>;
 }
-/** As torres em três leituras: a conta de material, o quadro da linha e a montagem. */
+/** As torres em duas leituras: a conta de material e o quadro da linha. */
 function Towers({ p }: { p: Project }) {
-  const [params, setParams] = useSearchParams(); const view = params.get('ver') ?? ''; const VIEW: [string, string][] = [['', 'Composição e falta'], ['quadro', 'Quadro da linha'], ['montagem', 'Montagem e previsão']];
+  const [params, setParams] = useSearchParams(); const view = params.get('ver') ?? ''; const VIEW: [string, string][] = [['', 'Composição e falta'], ['quadro', 'Quadro da linha']];
   return <><div role="tablist" aria-label="Visão das torres" className="flex gap-1 mb-3">{VIEW.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setParams(k ? { ver: k } : {})} className={`h-8.5 px-3 rounded-sm border ${view === k ? 'bg-petrol border-petrol text-white font-semibold' : 'bg-white border-line hover:bg-head'}`}>{l}</button>)}</div>
-    {view === 'quadro' ? <Board p={p} /> : view === 'montagem' ? <Assembly p={p} /> : <TowerStatus key={params.get('filtro') ?? ''} p={p} />}</>;
+    {view === 'quadro' ? <Board p={p} /> : <TowerStatus key={params.get('filtro') ?? ''} p={p} />}</>;
 }
 export const locationName = (l: Location, all: Location[]): string => { const parent = all.find((x) => x.id === l.parent_id); return `${parent ? `${locationName(parent, all.filter((x) => x.id !== l.id))} / ` : ''}${l.code}`; };
 export const locationOptions = (all: Location[]) => all.filter((l) => l.is_active).map((l) => ({ id: l.id, n: locationName(l, all) })).sort((a, b) => a.n.localeCompare(b.n, 'pt-BR', { numeric: true })).map((l) => <option key={l.id} value={l.id}>{l.n}</option>);

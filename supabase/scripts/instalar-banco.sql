@@ -2261,4 +2261,1129 @@ begin
 end $$;
 revoke all on function public.assembly_potential(uuid), public.save_pending_entries(uuid, jsonb), public.clear_pending_entries(uuid, jsonb) from public, anon;
 grant execute on function public.assembly_potential(uuid), public.save_pending_entries(uuid, jsonb), public.clear_pending_entries(uuid, jsonb) to authenticated;
+-- LT Control · Mapa de montagem automático: necessário x recebido por torre, na ordem da linha, e liberação do tipo em um passo.
+
+-- Aprova a matriz sem recalcular, para que matriz, mastro e regras entrem em um único cálculo.
+create function private.approve_matrix(p_revision uuid) returns uuid language plpgsql security definer set search_path = '' as $$
+declare m record;
+begin
+  select * into m from public.packaging_matrix_revisions where id = p_revision for update;
+  if m.status <> 'review' then raise exception 'Esta matriz não está mais em conferência.' using errcode = 'P0001'; end if;
+  if m.issues @> '[{"level":"error"}]' then raise exception 'A matriz tem erros de conferência e não pode ser aprovada. Corrija o arquivo e importe de novo.' using errcode = 'P0001'; end if;
+  update public.import_batches set status = 'confirmed', finished_at = now() where id = m.import_batch_id;
+  update public.packaging_matrix_revisions set status = 'superseded' where matrix_id = m.matrix_id and status = 'effective';
+  update public.packaging_matrix_revisions set status = 'effective', confirmed_by = auth.uid(), confirmed_at = now() where id = p_revision;
+  update public.volume_labels l set packaging_volume_id = n.id from public.packaging_volumes o
+    join public.packaging_matrix_revisions om on om.id = o.matrix_revision_id and om.matrix_id = m.matrix_id
+    join public.packaging_volumes n on n.matrix_revision_id = p_revision and n.configuration = o.configuration and n.volume_index = o.volume_index
+   where l.packaging_volume_id = o.id and o.id <> n.id;
+  return m.project_id;
+end $$;
+
+create or replace function public.decide_matrix(p_revision uuid, p_approve boolean) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare m record;
+begin
+  select * into m from public.packaging_matrix_revisions where id = p_revision for update;
+  if m.id is null then raise exception 'Matriz não encontrada.' using errcode = 'P0001'; end if;
+  perform private.require(m.project_id, 'engineering.approve');
+  if m.status <> 'review' then raise exception 'Esta matriz não está mais em conferência.' using errcode = 'P0001'; end if;
+  if not p_approve then
+    update public.import_batches set status = 'cancelled', finished_at = now() where id = m.import_batch_id;
+    update public.packaging_matrix_revisions set status = 'cancelled' where id = p_revision; return '{}';
+  end if;
+  perform private.approve_matrix(p_revision);
+  perform private.suggest_rules(m.project_id);
+  return private.recalc(m.project_id);
+end $$;
+
+-- Um passo por tipo: aprova a matriz em conferência, grava a altura do mastro confirmada pela pessoa e aprova as regras sugeridas.
+create function public.prepare_type(p_project uuid, p_code text, p_mast numeric) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare t record; v_review uuid;
+begin
+  perform private.require(p_project, 'engineering.approve');
+  select * into t from public.tower_types where project_id = p_project and code = upper(btrim(p_code)) for update;
+  if t.id is null then raise exception 'Tipo de torre não encontrado.' using errcode = 'P0001'; end if;
+  select r.id into v_review from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = t.id and r.status = 'review' order by r.sequence desc limit 1;
+  if v_review is not null then perform private.approve_matrix(v_review);
+  elsif not exists (select 1 from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = t.id and r.status = 'effective') then
+    raise exception 'Importe primeiro a matriz de embalagem do tipo %.', t.code using errcode = 'P0001'; end if;
+  if t.family = 'guyed' then
+    if p_mast is null and not t.composition_params ? 'mast_base_m' then raise exception 'Confirme a altura do mastro sem extensão do tipo %.', t.code using errcode = 'P0001'; end if;
+    if p_mast is not null then
+      if p_mast <= 0 then raise exception 'Altura do mastro inválida.' using errcode = 'P0001'; end if;
+      update public.tower_types set composition_params = composition_params || jsonb_build_object('mast_base_m', p_mast) where id = t.id;
+      delete from public.composition_rules where tower_type_id = t.id and origin = 'suggested' and source_field like 'mast%';
+    end if;
+  end if;
+  perform private.suggest_rules(p_project);
+  update public.composition_rules set approved_by = auth.uid(), approved_at = now() where tower_type_id = t.id and approved_at is null;
+  return private.recalc(p_project);
+end $$;
+
+-- Necessário, falta e saldo por torre. "kits" traz o necessário por medida, como no mapa da linha; "pins" limita as estaiadas quando as posições estão cadastradas.
+create or replace function public.assembly_potential(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with n as materialized (select * from private.tower_needs(p_project)),
+  f as (select l.packaging_volume_id volume_id, count(*) free from public.volume_labels l where l.project_id = p_project and l.packaging_volume_id is not null and l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null
+         and not exists (select 1 from public.inventory_reservations s where s.volume_label_id = l.id and s.released_at is null) group by 1),
+  v as materialized (select z.volume_id, row_number() over (order by z.volume_id) - 1 i, o.stage, pv.measure_m from (select distinct volume_id from n) z join public.packaging_volumes pv on pv.id = z.volume_id join public.config_options o on o.id = pv.category_id),
+  k as (select n.tower_id, v.stage, v.measure_m, max(n.needed) q from n join v using (volume_id) group by 1, 2, 3),
+  kt as (select tower_id, jsonb_agg(jsonb_build_array(stage, measure_m, q) order by stage, measure_m) kits from k group by 1),
+  t as (select n.tower_id, min(n.ord) ord, coalesce(jsonb_agg(jsonb_build_array(v.i, n.needed - n.received)) filter (where n.needed > n.received), '[]') miss from n join v using (volume_id) group by 1),
+  pin as (select s.tower_type, min(floor(coalesce(l.got,0) / s.per_stub))::int units, max(s.stubs_per_tower) per from public.stub_items s
+      join public.tower_types tt on tt.project_id = s.project_id and tt.code = s.tower_type and tt.family = 'guyed'
+      left join (select upper(info->>'type') code, upper(info->>'position') position, sum(quantity) got from public.volume_labels where project_id = p_project and kind = 'stub' and state <> 'written_off' and divergence is null group by 1, 2) l on l.code = s.tower_type and l.position = s.position
+     where s.project_id = p_project group by 1)
+  select case when private.can_view(p_project) then jsonb_build_object(
+    'volumes', coalesce((select jsonb_agg(jsonb_build_array(v.volume_id, coalesce(f.free,0), v.stage, v.measure_m) order by v.i) from v left join f using (volume_id)), '[]'),
+    'towers', coalesce((select jsonb_agg(jsonb_build_array(t.tower_id, t.miss, kt.kits) order by t.ord) from t join kt using (tower_id)), '[]'),
+    'pins', coalesce((select jsonb_object_agg(tower_type, jsonb_build_array(units, per)) from pin), '{}'),
+    'types', coalesce((select jsonb_agg(jsonb_build_object('type', tt.code, 'guyed', tt.family = 'guyed', 'mast', tt.composition_params ? 'mast_base_m',
+        'matrix', (select case when bool_or(r.status = 'effective') then 'effective' when bool_or(r.status = 'review') then 'review' end from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id),
+        'rules', (select count(*) from public.composition_rules where tower_type_id = tt.id), 'waiting', (select count(*) from public.composition_rules where tower_type_id = tt.id and approved_at is null),
+        'pending', (select count(*) from public.pending_entries p where p.project_id = p_project and p.type = tt.code),
+        'received', (select count(*) from public.volume_labels l join public.packaging_volumes pv on pv.id = l.packaging_volume_id join public.packaging_matrix_revisions r on r.id = pv.matrix_revision_id join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id and l.state <> 'written_off'))) from public.tower_types tt where tt.project_id = p_project), '[]')) end $$;
+
+revoke all on function private.approve_matrix(uuid) from public, anon, authenticated;
+revoke all on function public.prepare_type(uuid, text, numeric) from public, anon; grant execute on function public.prepare_type(uuid, text, numeric) to authenticated;
+-- LT Control · Motor de aptidão no banco, consumo separado de expedição e estoque consolidado sobre a mesma base de volumes.
+-- Nada é apagado: só entram tabelas, colunas e situações novas.
+
+-- ================================================================ consumo: material aplicado na torre
+alter table public.volume_labels drop constraint volume_labels_state_check, add constraint volume_labels_state_check check (state in ('received','stored','picked','shipped','delivered','consumed','returned','written_off'));
+alter table public.inventory_movements drop constraint inventory_movements_kind_check, add constraint inventory_movements_kind_check check (kind in ('receipt','storage','transfer','picking','reservation','reservation_release','shipment','delivery','consumption','return','adjustment'));
+
+-- Consumido continua sendo material que saiu do pátio: toda consulta que somava expedido e entregue passa a somar também o consumido.
+do $$ declare f record; d text; begin
+  for f in select p.oid, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('public','private') and p.prokind = 'f' and p.proname not in ('adjust_volume') and p.prosrc like '%(''shipped'',''delivered''%' loop
+    d := replace(replace(pg_get_functiondef(f.oid), '(''shipped'',''delivered'')', '(''shipped'',''delivered'',''consumed'')'), '(''shipped'',''delivered'',''written_off'')', '(''shipped'',''delivered'',''consumed'',''written_off'')');
+    if f.proname = 'tower_needs' then d := replace(d, 'l.state = ''delivered''', 'l.state in (''delivered'',''consumed'')'); end if;
+    execute d;
+  end loop;
+end $$;
+
+-- ================================================================ motor de aptidão
+-- Uma linha por torre, sempre refeita pelo banco. A tela só lê.
+create table public.tower_aptitude (
+  tower_id   uuid primary key,
+  project_id uuid not null,
+  seq        integer not null,             -- ordem em que a torre recebeu material no cálculo
+  apt        boolean not null,
+  needed     integer not null, allocated integer not null,
+  kits       jsonb not null,               -- necessário por medida: [etapa, medida, quantidade]
+  lack       jsonb not null,               -- o que falta por medida: [etapa, medida, quantidade, impede]
+  alloc      jsonb not null,               -- por volume: [volume, necessário, já destinado, alocado agora, impede]
+  first_on   date, ready_on date,          -- datas de recebimento do primeiro e do último volume que atendem a torre
+  updated_at timestamptz not null default now(),
+  foreign key (project_id, tower_id) references public.towers(project_id, id)
+);
+create index on public.tower_aptitude (project_id);
+alter table public.tower_aptitude enable row level security;
+revoke all on public.tower_aptitude from anon, authenticated;
+grant select on public.tower_aptitude to authenticated;
+create policy project_read on public.tower_aptitude for select to authenticated using (private.can_view(project_id));
+
+/*
+  Regra: as torres são percorridas na ordem da linha. Vêm antes as que já estão montadas ou em montagem e as que já têm todo o material destinado.
+  1ª volta: a torre que fecha com o saldo leva os volumes dela. A que não fecha não leva nada.
+  2ª volta: o que sobrou é dividido entre as pendentes, na mesma ordem. Assim cada volume conta para uma torre só.
+  Só entra volume no pátio, sem divergência e sem reserva para outra torre. O pino limita as estaiadas quando a posição está cadastrada.
+*/
+create function private.refresh_aptitude(p_project uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare free integer[]; r record; v_alloc integer[]; v_block boolean[]; ok boolean; k integer; n integer := 0; q integer; nv integer;
+begin
+  perform pg_advisory_xact_lock(hashtext('aptitude' || p_project::text));
+  create temp table _n on commit drop as select * from private.tower_needs(p_project);
+  create temp table _v on commit drop as select z.volume_id, null::text pin, row_number() over (order by z.volume_id)::integer i, o.stage, pv.measure_m, 0 free, 0 per
+    from (select distinct volume_id from pg_temp._n) z join public.packaging_volumes pv on pv.id = z.volume_id join public.config_options o on o.id = pv.category_id;
+  select count(*) into nv from pg_temp._v;
+  update pg_temp._v v set free = f.n from (select l.packaging_volume_id id, count(*) n from public.volume_labels l where l.project_id = p_project and l.packaging_volume_id is not null and l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null
+       and not exists (select 1 from public.inventory_reservations s where s.volume_label_id = l.id and s.released_at is null) group by 1) f where f.id = v.volume_id;
+  insert into pg_temp._v select null, s.tower_type, nv + row_number() over (order by s.tower_type)::integer, 'pin', null, min(floor(coalesce(l.got,0) / s.per_stub))::integer, max(s.stubs_per_tower)
+    from public.stub_items s join public.tower_types tt on tt.project_id = s.project_id and tt.code = s.tower_type and tt.family = 'guyed'
+    left join (select upper(info->>'type') code, upper(info->>'position') position, sum(quantity) got from public.volume_labels where project_id = p_project and kind = 'stub' and state <> 'written_off' and divergence is null group by 1, 2) l on l.code = s.tower_type and l.position = s.position
+   where s.project_id = p_project group by s.tower_type;
+  select coalesce(array_agg(v.free order by v.i), '{}') into free from pg_temp._v v;
+  analyze pg_temp._n; analyze pg_temp._v;
+
+  create temp table _o (seq integer, tower_id uuid, apt boolean, idx integer[], miss integer[], alloc integer[], block boolean[]) on commit drop;
+  for r in
+    with x as (select n.tower_id, n.ord, v.i, (n.needed - n.received)::integer m from pg_temp._n n join pg_temp._v v using (volume_id)),
+    t as (select x.tower_id, min(x.ord) ord, sum(x.m) m, coalesce(array_agg(x.i order by x.i) filter (where x.m > 0), '{}') idx, coalesce(array_agg(x.m order by x.i) filter (where x.m > 0), '{}') miss from x group by 1)
+    select t.tower_id, case when p.i is null then t.idx else t.idx || p.i end idx, case when p.i is null then t.miss else t.miss || p.per end miss
+      from t join public.towers w on w.id = t.tower_id join public.lots lo on lo.id = w.lot_id
+      join public.tower_revisions tr on tr.tower_id = t.tower_id join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.tower_types tt on tt.id = tr.tower_type_id
+      left join pg_temp._v p on p.pin = tt.code left join public.assembly_records a on a.tower_id = t.tower_id left join public.config_options s on s.id = a.status_id
+     order by coalesce(s.stage in ('in_progress','done'), false) desc, (t.m = 0) desc, lo.code, t.ord
+  loop
+    ok := true; v_block := '{}'; v_alloc := '{}'; n := n + 1;
+    for k in 1 .. cardinality(r.idx) loop v_block[k] := free[r.idx[k]] < r.miss[k]; ok := ok and not v_block[k]; v_alloc[k] := 0; end loop;
+    if ok then for k in 1 .. cardinality(r.idx) loop free[r.idx[k]] := free[r.idx[k]] - r.miss[k]; end loop; v_alloc := r.miss; end if;
+    insert into pg_temp._o values (n, r.tower_id, ok, r.idx, r.miss, v_alloc, v_block);
+  end loop;
+  for r in select * from pg_temp._o where not apt order by seq loop
+    v_alloc := r.alloc; n := n + 1;
+    for k in 1 .. cardinality(r.idx) loop q := least(greatest(free[r.idx[k]], 0), r.miss[k]); v_alloc[k] := q; free[r.idx[k]] := free[r.idx[k]] - q; end loop;
+    update pg_temp._o set alloc = v_alloc, seq = n where tower_id = r.tower_id;
+  end loop;
+
+  analyze pg_temp._o;
+  insert into public.tower_aptitude as z (tower_id, project_id, seq, apt, needed, allocated, kits, lack, alloc, first_on, ready_on)
+  with a as (select o.tower_id, o.seq, u.i, u.miss, u.alloc, u.block from pg_temp._o o cross join lateral unnest(o.idx, o.miss, o.alloc, o.block) u(i, miss, alloc, block)),
+  -- Data de cada volume alocado: o saldo é consumido do recebimento mais antigo para o mais novo, na ordem do cálculo.
+  c as (select a.tower_id, a.i, sum(a.alloc) over (partition by a.i order by a.seq) hi, a.alloc from a where a.alloc > 0),
+  u as (select v.i, rc.received_on, row_number() over (partition by v.i order by rc.received_on, l.label_code) rn from public.volume_labels l join pg_temp._v v on v.volume_id = l.packaging_volume_id join public.inventory_receipts rc on rc.id = l.receipt_id
+         where l.project_id = p_project and l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null and not exists (select 1 from public.inventory_reservations s where s.volume_label_id = l.id and s.released_at is null)),
+  d as (select c.tower_id, min(f.received_on) first_on, max(g.received_on) last_on from c join u f on f.i = c.i and f.rn = c.hi - c.alloc + 1 join u g on g.i = c.i and g.rn = c.hi group by 1
+        union all select s.tower_id, min(rc.received_on), max(rc.received_on) from public.inventory_reservations s join public.volume_labels l on l.id = s.volume_label_id and l.packaging_volume_id is not null and l.divergence is null join public.inventory_receipts rc on rc.id = l.receipt_id where s.project_id = p_project and s.released_at is null group by 1),
+  dd as (select tower_id, min(first_on) first_on, max(last_on) last_on from d group by 1),
+  -- Todos os volumes da torre, com o que já estava destinado e o que o cálculo alocou.
+  f as (select n.tower_id, n.volume_id, v.i, v.stage, v.measure_m, n.needed::integer need, n.received::integer got, coalesce(a.alloc,0) alloc, coalesce(a.block,false) block from pg_temp._n n join pg_temp._v v using (volume_id) left join a on a.tower_id = n.tower_id and a.i = v.i
+        union all select a.tower_id, null, v.i, v.stage, null, a.miss, 0, a.alloc, a.block from a join pg_temp._v v on v.i = a.i and v.pin is not null),
+  g as (select tower_id, stage, measure_m, max(need) need, sum(need - got - alloc) miss, bool_or(block) block from f group by 1, 2, 3)
+  select o.tower_id, p_project, o.seq, o.apt, h.need, h.have, k.kits, k.lack, h.alloc, dd.first_on, case when o.apt then dd.last_on end
+    from pg_temp._o o join (select tower_id, jsonb_agg(jsonb_build_array(stage, measure_m, need) order by stage, measure_m) kits, coalesce(jsonb_agg(jsonb_build_array(stage, measure_m, miss, block) order by array_position(array['base','pin','extension','mast','leg'], stage), measure_m) filter (where miss > 0), '[]') lack from g group by 1) k using (tower_id)
+    join (select tower_id, sum(need) need, sum(got + alloc) have, jsonb_agg(jsonb_build_array(volume_id, need, got, alloc, block) order by i) filter (where volume_id is not null) alloc from f group by 1) h using (tower_id)
+    left join dd using (tower_id)
+  on conflict (tower_id) do update set seq = excluded.seq, apt = excluded.apt, needed = excluded.needed, allocated = excluded.allocated, kits = excluded.kits, lack = excluded.lack, alloc = excluded.alloc, first_on = excluded.first_on, ready_on = excluded.ready_on, updated_at = now()
+   where (z.seq, z.apt, z.needed, z.allocated, z.kits, z.lack, z.alloc, z.first_on, z.ready_on) is distinct from (excluded.seq, excluded.apt, excluded.needed, excluded.allocated, excluded.kits, excluded.lack, excluded.alloc, excluded.first_on, excluded.ready_on);
+  delete from public.tower_aptitude where project_id = p_project and tower_id not in (select tower_id from pg_temp._o);
+  drop table pg_temp._n; drop table pg_temp._v; drop table pg_temp._o;
+end $$;
+
+-- Qualquer gravação que mexa em volumes, reservas, composição, montagem ou pinos marca o projeto. O cálculo roda uma vez, no fim da mesma transação.
+create table private.aptitude_queue (project_id uuid not null, xid xid8 not null default pg_current_xact_id(), primary key (project_id, xid));
+alter table private.aptitude_queue enable row level security;
+create function private.run_aptitude() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  delete from private.aptitude_queue where project_id = new.project_id and xid = new.xid;
+  perform private.refresh_aptitude(new.project_id); return null;
+end $$;
+create constraint trigger run_aptitude after insert on private.aptitude_queue deferrable initially deferred for each row execute function private.run_aptitude();
+create function private.mark_aptitude() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  insert into private.aptitude_queue (project_id) select distinct project_id from changed on conflict do nothing; return null;
+end $$;
+do $$ declare t text; begin
+  foreach t in array array['volume_labels','inventory_reservations','tower_compositions','assembly_records','stub_items'] loop
+    execute format('create trigger aptitude_insert after insert on public.%I referencing new table as changed for each statement execute function private.mark_aptitude()', t);
+    execute format('create trigger aptitude_update after update on public.%I referencing new table as changed for each statement execute function private.mark_aptitude()', t);
+    execute format('create trigger aptitude_delete after delete on public.%I referencing old table as changed for each statement execute function private.mark_aptitude()', t);
+  end loop;
+end $$;
+
+-- Situação operacional única, usada no mapa, no 3D, no painel e nos relatórios.
+create function public.line_status(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with t as (
+    select t.id, coalesce(a.apt, false) apt, a.needed, a.allocated, a.kits, a.lack, a.first_on, a.ready_on, a.updated_at, tt.code type,
+           case when s.stage = 'done' then 'done' when s.stage = 'in_progress' then 'assembly' when s.stage = 'pending_issue' then 'pending' when a.apt then 'apt' when coalesce(a.allocated,0) > 0 then 'pending' else 'none' end situation
+      from public.tower_revisions tr join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.towers t on t.id = tr.tower_id join public.tower_types tt on tt.id = tr.tower_type_id
+      left join public.tower_aptitude a on a.tower_id = t.id left join public.assembly_records r on r.tower_id = t.id left join public.config_options s on s.id = r.status_id
+     where tr.project_id = p_project and tr.change_kind <> 'removed'),
+  g as (select t.type, x->>0 volume_id, sum((x->>1)::integer - (x->>2)::integer - (x->>3)::integer) missing, count(*) filter (where (x->>1)::integer > (x->>2)::integer + (x->>3)::integer) towers, count(*) filter (where (x->>4)::boolean) blocks
+          from t join public.tower_aptitude a on a.tower_id = t.id cross join lateral jsonb_array_elements(a.alloc) x where not t.apt and t.situation <> 'done' group by 1, 2
+        union all select t.type, null, sum((x->>2)::integer), count(*), count(*) filter (where (x->>3)::boolean) from t cross join lateral jsonb_array_elements(t.lack) x where x->>0 = 'pin' and not t.apt and t.situation <> 'done' group by 1)
+  select case when private.can_view(p_project) then jsonb_build_object(
+    'towers', coalesce((select jsonb_agg(jsonb_build_object('id', id, 's', situation, 'apt', apt, 'need', coalesce(needed,0), 'have', coalesce(allocated,0), 'kits', coalesce(kits,'[]'), 'lack', coalesce(lack,'[]'), 'first_on', first_on, 'ready_on', ready_on)) from t), '[]'),
+    'gaps', coalesce((select jsonb_agg(jsonb_build_object('type', g.type, 'volume_id', g.volume_id, 'label', coalesce(v.label, 'Pino'), 'missing', g.missing, 'towers', g.towers, 'blocks', g.blocks, 'weight', v.weight_kg) order by g.blocks desc, g.missing desc) from g left join public.packaging_volumes v on v.id = g.volume_id::uuid where g.missing > 0), '[]'),
+    'updated_at', (select max(updated_at) from t),
+    'types', coalesce((select jsonb_agg(jsonb_build_object('type', tt.code, 'guyed', tt.family = 'guyed', 'mast', tt.composition_params ? 'mast_base_m', 'shape', tt.composition_params->'shape',
+        'matrix', (select case when bool_or(r.status = 'effective') then 'effective' when bool_or(r.status = 'review') then 'review' end from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id),
+        'rules', (select count(*) from public.composition_rules where tower_type_id = tt.id), 'waiting', (select count(*) from public.composition_rules where tower_type_id = tt.id and approved_at is null),
+        'pending', (select count(*) from public.pending_entries p where p.project_id = p_project and p.type = tt.code),
+        'received', (select count(*) from public.volume_labels l join public.packaging_volumes pv on pv.id = l.packaging_volume_id join public.packaging_matrix_revisions r on r.id = pv.matrix_revision_id join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id and l.state <> 'written_off'))) from public.tower_types tt where tt.project_id = p_project), '[]')) end $$;
+
+-- ================================================================ consumo
+create function private.consume(l public.volume_labels, p_tower uuid, p_reason text, p_at timestamptz) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.log_move(l, 'consumption', null, p_tower, null, p_reason, p_at);
+  update public.volume_labels set state = 'consumed', version = version + 1 where id = l.id;
+end $$;
+-- Registro avulso, para cabos, isoladores e outros materiais que não são volume de torre. O estorno volta para "no canteiro".
+create function public.consume_volume(p_label uuid, p_undo boolean, p_reason text) returns void language plpgsql security definer set search_path = '' as $$
+declare l public.volume_labels; v_tower uuid;
+begin
+  l := private.lock_label(p_label, 'assembly.record');
+  select tower_id into v_tower from public.shipment_items where volume_label_id = l.id and state = 'active';
+  if p_undo then
+    if l.state <> 'consumed' then raise exception 'Este volume não está consumido.' using errcode = 'P0001'; end if;
+    if coalesce(btrim(p_reason),'') = '' then raise exception 'Informe a justificativa do ajuste.' using errcode = 'P0001'; end if;
+    perform private.log_move(l, 'adjustment', null, v_tower, null, 'Estorno de consumo: ' || p_reason); update public.volume_labels set state = 'delivered', version = version + 1 where id = l.id;
+  else
+    if l.state <> 'delivered' then raise exception 'Só é possível consumir material recebido no canteiro.' using errcode = 'P0001'; end if;
+    perform private.consume(l, v_tower, coalesce(p_reason,''), now());
+  end if;
+end $$;
+-- Torre concluída consome os volumes dela que chegaram ao canteiro. Reabrir a montagem devolve à situação anterior, com registro.
+create function private.consume_tower() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_new text; v_old text; l public.volume_labels;
+begin
+  select stage into v_new from public.config_options where id = new.status_id; select stage into v_old from public.config_options where id = old.status_id;
+  if v_new = 'done' and v_old is distinct from 'done' then
+    for l in select q.* from public.volume_labels q join public.shipment_items i on i.volume_label_id = q.id and i.state = 'active' where i.tower_id = new.tower_id and q.state = 'delivered' and q.packaging_volume_id is not null order by q.id for update of q loop
+      perform private.consume(l, new.tower_id, 'Montagem concluída', (new.finished_on + time '12:00') at time zone 'America/Sao_Paulo'); end loop;
+  elsif v_old = 'done' and v_new <> 'done' then
+    for l in select q.* from public.volume_labels q join public.shipment_items i on i.volume_label_id = q.id and i.state = 'active' where i.tower_id = new.tower_id and q.state = 'consumed' and q.packaging_volume_id is not null order by q.id for update of q loop
+      perform private.log_move(l, 'adjustment', null, new.tower_id, null, 'Montagem reaberta'); update public.volume_labels set state = 'delivered', version = version + 1 where id = l.id; end loop;
+  end if;
+  return null;
+end $$;
+create trigger consume_tower after update of status_id on public.assembly_records for each row when (old.status_id is distinct from new.status_id) execute function private.consume_tower();
+
+-- A chegada ao canteiro passa a constar no livro de movimentações, como as demais etapas.
+create function private.log_delivery() returns trigger language plpgsql security definer set search_path = '' as $$
+declare i record;
+begin
+  select tower_id, shipment_id into i from public.shipment_items where volume_label_id = new.id and state = 'active';
+  if i.shipment_id is not null then perform private.log_move(new, 'delivery', null, i.tower_id, i.shipment_id); end if; return null;
+end $$;
+create trigger log_delivery after update of state on public.volume_labels for each row when (old.state = 'shipped' and new.state = 'delivered') execute function private.log_delivery();
+
+-- ================================================================ estoque consolidado: uma linha por material, somada dos mesmos volumes da consulta individual
+create function public.stock_summary(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with l as (
+    select case when l.packaging_volume_id is not null then 'V:' || l.packaging_volume_id else coalesce(private.item_key(l), 'E:' || coalesce(l.description,'')) end key, l.*, (l.divergence is not null or l.inner_check = 'divergent') bad, r.id is not null held
+      from public.volume_labels l left join public.inventory_reservations r on r.volume_label_id = l.id and r.released_at is null where l.project_id = p_project and l.state <> 'written_off'),
+  g as (select key, (array_agg(packaging_volume_id))[1] volume_id, coalesce((array_agg(kind))[1], 'steel') kind, max(description) description, max(info->>'type') t, max(info->>'code') code, (array_agg(category_id))[1] category_id, max(unit) unit, count(*) labels,
+      sum(quantity) received, coalesce(sum(quantity) filter (where state in ('received','stored') and not held and not bad),0) free, coalesce(sum(quantity) filter (where state in ('received','stored','picked') and (held or state = 'picked') and not bad),0) reserved,
+      coalesce(sum(quantity) filter (where state in ('received','stored','picked') and bad),0) divergent, coalesce(sum(quantity) filter (where state = 'shipped'),0) transit, coalesce(sum(quantity) filter (where state = 'delivered'),0) site, coalesce(sum(quantity) filter (where state = 'consumed'),0) consumed,
+      coalesce(sum(quantity) filter (where state in ('received','stored','picked')),0) balance, coalesce(sum(weight_kg) filter (where state in ('received','stored','picked')),0) weight, count(distinct location_id) filter (where state in ('received','stored','picked')) places,
+      count(*) filter (where location_id is null and state in ('received','picked')) loose from l group by key)
+  select case when private.can_view(p_project) then coalesce(jsonb_agg(jsonb_build_object('key', g.key, 'volume_id', g.volume_id, 'kind', g.kind, 'label', coalesce(v.label, nullif(g.description,''), o.label, 'Não identificado'), 'type', coalesce(tt.code, g.t), 'group', o.label, 'code', g.code, 'sap', c.sap, 'unit', g.unit, 'labels', g.labels,
+      'received', g.received, 'free', g.free, 'reserved', g.reserved, 'divergent', g.divergent, 'transit', g.transit, 'site', g.site, 'consumed', g.consumed, 'balance', g.balance, 'weight', g.weight, 'places', g.places, 'loose', g.loose) order by g.kind, tt.code, o.sort_order, v.measure_m, v.volume_index, g.description), '[]') end
+    from g left join public.packaging_volumes v on v.id = g.volume_id left join public.packaging_matrix_revisions mr on mr.id = v.matrix_revision_id left join public.packaging_matrices m on m.id = mr.matrix_id left join public.tower_types tt on tt.id = m.tower_type_id
+    left join public.config_options o on o.id = g.category_id left join public.item_codes c on c.project_id = p_project and c.item = case when v.id is null then g.key else 'V:' || v.configuration end $$;
+
+-- Consulta individual: ganha fornecedor, romaneio, código, busca por eles e o filtro pelo material da consulta consolidada.
+do $$ declare d text; begin
+  select pg_get_functiondef('public.search_labels(uuid, jsonb)'::regprocedure) into d;
+  d := replace(d, 'rc.invoice_number invoice,', 'rc.invoice_number invoice, l.romaneio, sp.name supplier, coalesce(ic.sap, l.info->>''code'') item_code, l.kind,');
+  d := replace(d, 'left join public.packaging_volumes pv on pv.id = l.packaging_volume_id', 'left join public.companies sp on sp.id = rc.supplier_id left join public.packaging_volumes pv on pv.id = l.packaging_volume_id left join public.item_codes ic on ic.project_id = l.project_id and ic.item = case when pv.id is null then private.item_key(l) else ''V:'' || pv.configuration end');
+  d := replace(d, 'or rc.invoice_number ilike q', 'or rc.invoice_number ilike q or l.romaneio ilike q or sp.name ilike q or lc.path ilike q or l.info->>''code'' ilike q or ic.sap ilike q');
+  d := replace(d, 'and case coalesce(f->>''view'','''')', 'and (coalesce(f->>''item'','''') = '''' or (l.packaging_volume_id is null and coalesce(private.item_key(l), ''E:'' || coalesce(l.description,'''')) = f->>''item'')) and case coalesce(f->>''view'','''') when ''transit'' then l.state = ''shipped'' when ''site'' then l.state = ''delivered'' when ''consumed'' then l.state = ''consumed''');
+  if d not like '%item_code%' or d not like '%companies sp%' or d not like '%or sp.name ilike q%' or d not like '%f->>''item''%' then raise exception 'A consulta de volumes não foi atualizada.'; end if;
+  execute d;
+  select pg_get_functiondef('public.volumes_overview(uuid)'::regprocedure) into d;
+  d := replace(d, 'count(*) filter (where l.state in (''shipped'',''delivered'',''consumed'')) shipped', 'count(*) filter (where l.state in (''shipped'',''delivered'',''consumed'')) shipped, count(*) filter (where l.state in (''delivered'',''consumed'')) delivered, count(*) filter (where l.state = ''consumed'') consumed');
+  d := replace(d, '''shipped'', coalesce(l.shipped,0)', '''shipped'', coalesce(l.shipped,0), ''delivered'', coalesce(l.delivered,0), ''consumed'', coalesce(l.consumed,0)');
+  if d not like '%) consumed%' or d not like '%l.consumed%' then raise exception 'A consulta de saldo não foi atualizada.'; end if;
+  execute d;
+end $$;
+
+-- ================================================================ ficha da torre: alocação, localização e histórico de movimentações
+create function public.tower_materials(p_tower uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with t as (select t.id, t.project_id from public.towers t where t.id = p_tower and private.can_view(t.project_id)),
+  a as (select (x->>0)::uuid volume_id, (x->>1)::integer needed, (x->>2)::integer held, (x->>3)::integer alloc, (x->>4)::boolean block from t join public.tower_aptitude z on z.tower_id = t.id cross join lateral jsonb_array_elements(z.alloc) x),
+  -- Volumes já destinados à torre e, para o que o cálculo alocou, os livres mais antigos do mesmo tipo.
+  l as (
+    select l.packaging_volume_id volume_id, l.id, l.state, l.location_id, true held, 0::bigint rn from t join public.inventory_reservations r on r.tower_id = t.id and r.released_at is null join public.volume_labels l on l.id = r.volume_label_id
+    union all select * from (select l.packaging_volume_id, l.id, l.state, l.location_id, false, row_number() over (partition by l.packaging_volume_id order by l.location_id is null, rc.received_on, l.label_code) from t join public.volume_labels l on l.project_id = t.project_id join a on a.volume_id = l.packaging_volume_id and a.alloc > 0 join public.inventory_receipts rc on rc.id = l.receipt_id
+       where l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null and not exists (select 1 from public.inventory_reservations r where r.volume_label_id = l.id and r.released_at is null)) q where q.row_number <= (select alloc from a where a.volume_id = q.packaging_volume_id)),
+  w as (select l.volume_id, case when l.state = 'shipped' then 'Em trânsito' when l.state = 'delivered' then 'No canteiro' when l.state = 'consumed' then 'Consumido na torre' else coalesce((select concat_ws(' / ', b.code, c.code) from public.inventory_locations c left join public.inventory_locations b on b.id = c.parent_id where c.id = l.location_id), 'Pátio, sem local') end place, count(*) n from l group by 1, 2)
+  select jsonb_build_object(
+    'volumes', coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'label', v.label, 'group', o.label, 'pieces', v.pieces, 'weight', v.weight_kg, 'needed', a.needed, 'held', a.held, 'alloc', a.alloc, 'missing', a.needed - a.held - a.alloc, 'block', a.block,
+        'places', coalesce((select jsonb_agg(jsonb_build_array(w.place, w.n) order by w.n desc, w.place) from w where w.volume_id = v.id), '[]')) order by (a.needed = a.held + a.alloc), o.sort_order, v.measure_m, v.configuration, v.volume_index) from a join public.packaging_volumes v on v.id = a.volume_id join public.config_options o on o.id = v.category_id), '[]'),
+    'moves', coalesce((select jsonb_agg(to_jsonb(z)) from (select (m.occurred_at at time zone 'America/Sao_Paulo')::date "on", m.kind, count(*) n, s.number shipment, s.destination, max(u.full_name) "by", max(m.occurred_at) at, min(m.reason) reason
+        from t join public.inventory_movements m on m.tower_id = t.id left join public.shipments s on s.id = m.shipment_id left join public.users_profiles u on u.id = m.created_by group by 1, 2, 4, 5 order by 7 desc limit 200) z), '[]')) from t $$;
+
+-- ================================================================ posição da linha no mapa e forma do tipo no 3D
+create function public.set_project_crs(p_project uuid, p_epsg integer) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.require(p_project, 'project.manage');
+  update public.projects set crs_epsg = p_epsg, crs_confirmed_by = case when p_epsg is not null then auth.uid() end, crs_confirmed_at = case when p_epsg is not null then now() end where id = p_project;
+end $$;
+-- Medidas do desenho da fábrica, informadas pela engenharia. Sem elas, o 3D usa proporções ilustrativas e avisa.
+create function public.set_tower_shape(p_type uuid, p_shape jsonb) returns void language plpgsql security definer set search_path = '' as $$
+declare v_project uuid;
+begin
+  select project_id into v_project from public.tower_types where id = p_type;
+  perform private.require(v_project, 'engineering.approve');
+  if exists (select 1 from jsonb_each_text(p_shape) x where x.key not in ('base_m','arm_m','waist_m','guy_m') or x.value !~ '^[0-9]+(\.[0-9]+)?$' or x.value::numeric not between 0.3 and 120) then raise exception 'Informe medidas em metros, entre 0,3 e 120.' using errcode = 'P0001'; end if;
+  update public.tower_types set composition_params = case when p_shape = '{}' then composition_params - 'shape' else composition_params || jsonb_build_object('shape', p_shape) end where id = p_type;
+end $$;
+
+-- ================================================================ privilégios e primeiro cálculo
+revoke all on function private.refresh_aptitude(uuid), private.run_aptitude(), private.mark_aptitude(), private.consume(public.volume_labels, uuid, text, timestamptz), private.consume_tower(), private.log_delivery() from public, anon, authenticated;
+revoke all on function public.line_status(uuid), public.consume_volume(uuid, boolean, text), public.stock_summary(uuid), public.tower_materials(uuid), public.set_project_crs(uuid, integer), public.set_tower_shape(uuid, jsonb) from public, anon;
+grant execute on function public.line_status(uuid), public.consume_volume(uuid, boolean, text), public.stock_summary(uuid), public.tower_materials(uuid), public.set_project_crs(uuid, integer), public.set_tower_shape(uuid, jsonb) to authenticated;
+do $$ declare p uuid; begin for p in select id from public.projects loop perform private.refresh_aptitude(p); end loop; end $$;
+-- LT Control · Material só para a torre certa, duplicidades, romaneio numerado, liberação automática e data prevista de montagem.
+-- Nada é apagado: só entram tabelas, gatilhos e novas versões de funções.
+
+-- ================================================================ compatibilidade entre volume e torre
+create function private.tower_type_of(p_tower uuid) returns text language sql stable security definer set search_path = '' as $$
+  select tt.code from public.tower_revisions tr join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.tower_types tt on tt.id = tr.tower_type_id where tr.tower_id = p_tower limit 1 $$;
+create function private.volume_type_of(p_volume uuid) returns text language sql stable security definer set search_path = '' as $$
+  select tt.code from public.packaging_volumes v join public.packaging_matrix_revisions mr on mr.id = v.matrix_revision_id join public.packaging_matrices m on m.id = mr.matrix_id join public.tower_types tt on tt.id = m.tower_type_id where v.id = p_volume $$;
+-- "EMB X (TORRE BASICA - AA5) (VOL.2/19)" vira "TORRE BASICA - AA5 (VOL.2/19)" nas mensagens.
+create function private.volume_name(p_volume uuid) returns text language sql stable security definer set search_path = '' as $$
+  select regexp_replace(label, '^EMB \S+ \((.*)\) (\(VOL\.\d+/\d+\))$', '\1 \2') from public.packaging_volumes where id = p_volume $$;
+
+-- Recusa volume de outro tipo e, quando p_composition, volume do mesmo tipo que a torre não prevê (extensão ou perna de outra medida).
+create function private.check_fit(p_volume uuid, p_tower uuid, p_composition boolean) returns void language plpgsql stable security definer set search_path = '' as $$
+declare v_t text := private.tower_type_of(p_tower); v_v text := private.volume_type_of(p_volume); v_n text;
+begin
+  if v_t is null or v_v is null then return; end if;
+  select number into v_n from public.towers where id = p_tower;
+  if v_t <> v_v then raise exception 'Material incompatível: % é do tipo %, e a torre % é %.', private.volume_name(p_volume), v_v, v_n, v_t using errcode = 'P0001'; end if;
+  if p_composition and exists (select 1 from public.tower_compositions c join public.tower_revisions r on r.id = c.tower_revision_id where r.tower_id = p_tower and c.status = 'calculated')
+     and not exists (select 1 from public.tower_compositions c join public.tower_revisions r on r.id = c.tower_revision_id join public.tower_composition_volumes cv on cv.composition_id = c.id where r.tower_id = p_tower and c.status = 'calculated' and cv.packaging_volume_id = p_volume) then
+    raise exception 'A composição da torre % não tem %.', v_n, private.volume_name(p_volume) using errcode = 'P0001'; end if;
+end $$;
+
+-- A trava fica nas tabelas: vale para qualquer tela, importação ou função que grave destino de material.
+create function private.guard_label() returns trigger language plpgsql security definer set search_path = '' as $$
+begin perform private.check_fit(new.packaging_volume_id, new.tower_id, true); return new; end $$;
+create trigger guard_fit_insert before insert on public.volume_labels for each row when (new.tower_id is not null and new.packaging_volume_id is not null) execute function private.guard_label();
+create trigger guard_fit_tower before update of tower_id on public.volume_labels for each row when (new.tower_id is not null and new.packaging_volume_id is not null and new.tower_id is distinct from old.tower_id) execute function private.guard_label();
+create function private.guard_reservation() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v uuid;
+begin
+  select packaging_volume_id into v from public.volume_labels where id = new.volume_label_id;
+  if v is not null then perform private.check_fit(v, new.tower_id, true); end if; return new;
+end $$;
+create trigger guard_fit before insert on public.inventory_reservations for each row execute function private.guard_reservation();
+create function private.guard_shipment_item() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v uuid;
+begin
+  select packaging_volume_id into v from public.volume_labels where id = new.volume_label_id;
+  if v is null then return new; end if;
+  if new.tower_id is null then raise exception 'Informe a torre de %.', private.volume_name(v) using errcode = 'P0001'; end if;
+  perform private.check_fit(v, new.tower_id, false); return new;
+end $$;
+create trigger guard_fit before insert on public.shipment_items for each row execute function private.guard_shipment_item();
+
+-- Quanto falta receber de um volume para uma torre. Nulo quando a torre não prevê o volume.
+create function private.tower_miss(p_tower uuid, p_volume uuid) returns bigint language sql stable security definer set search_path = '' as $$
+  select (select sum(cv.quantity) from public.tower_compositions c join public.tower_revisions r on r.id = c.tower_revision_id join public.tower_composition_volumes cv on cv.composition_id = c.id where r.tower_id = p_tower and c.status = 'calculated' and cv.packaging_volume_id = p_volume)
+    - (select count(*) from public.inventory_reservations z join public.volume_labels l on l.id = z.volume_label_id where z.tower_id = p_tower and z.released_at is null and l.packaging_volume_id = p_volume and l.divergence is null and l.inner_check <> 'divergent') $$;
+
+-- ================================================================ lançamento com tipo e torre conferidos
+create or replace function public.register_entries(p jsonb) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_project uuid := (p->>'project_id')::uuid; v_id uuid := (p->>'id')::uuid; v_kind text := p->>'kind'; v_on date := nullif(p->>'received_on','')::date; v_sup uuid; v_rec uuid; x jsonb; v_line uuid; v_vol public.packaging_volumes; v_cat uuid; v_qty numeric; v_unit numeric; v_total numeric;
+  v_code text; v_lines integer := 0; v_labels integer := 0; v_skip integer := 0; v_at timestamptz; v_info jsonb; v_loc uuid; v_tower uuid; v_type text; v_miss bigint; v_new uuid[] := '{}'; v_same uuid; v_name text; v_inv text := coalesce(btrim(p->>'invoice'),''); lb public.volume_labels;
+begin
+  perform private.require(v_project, 'receipt.create');
+  if v_kind is null or v_kind not in ('steel','cable','insulator','fastener','stub') then raise exception 'Escolha a categoria do lançamento.' using errcode = 'P0001'; end if;
+  if v_on is null or v_on > (now() at time zone 'America/Sao_Paulo')::date then raise exception 'Informe a data do recebimento, sem data futura.' using errcode = 'P0001'; end if;
+  if jsonb_array_length(coalesce(p->'lines','[]')) = 0 then raise exception 'Inclua pelo menos uma linha.' using errcode = 'P0001'; end if;
+  perform pg_advisory_xact_lock(hashtext('entries' || v_project::text));
+  if exists (select 1 from public.volume_labels where line_id = v_id or receipt_id = v_id) then return jsonb_build_object('id', v_id, 'repeated', true, 'lines', 0, 'labels', 0, 'skipped', 0); end if;
+  v_sup := private.supplier(p->>'supplier'); v_at := (v_on + time '12:00') at time zone 'America/Sao_Paulo';
+  -- A mesma NF pode chegar em várias linhas, categorias ou importações: continua sendo um recebimento só.
+  select id into v_rec from public.inventory_receipts where project_id = v_project and received_on = v_on and invoice_number = v_inv and v_inv <> '' and supplier_id is not distinct from v_sup and status <> 'draft' order by confirmed_at limit 1;
+  if v_rec is null then
+    v_rec := v_id; insert into public.inventory_receipts (id, project_id, received_on, supplier_id, invoice_number, status, notes, received_by, confirmed_at) values (v_rec, v_project, v_on, v_sup, v_inv, 'confirmed', coalesce(p->>'notes',''), auth.uid(), now());
+  end if;
+  for x in select * from jsonb_array_elements(p->'lines') loop
+    if nullif(x->>'line_key','') is not null and exists (select 1 from public.volume_labels where project_id = v_project and line_key = x->>'line_key') then v_skip := v_skip + 1; continue; end if;
+    v_line := gen_random_uuid(); v_vol := null; v_qty := nullif(x->>'quantity','')::numeric; v_unit := nullif(x->>'unit_weight','')::numeric; v_total := nullif(x->>'weight','')::numeric; v_loc := nullif(x->>'location_id','')::uuid; v_tower := nullif(x->>'tower_id','')::uuid; v_type := upper(btrim(coalesce(x->>'type','')));
+    if coalesce(v_qty,0) <= 0 then raise exception 'Informe a quantidade de cada linha.' using errcode = 'P0001'; end if;
+    if v_loc is not null and not exists (select 1 from public.inventory_locations where id = v_loc and project_id = v_project) then raise exception 'Local não encontrado neste projeto.' using errcode = 'P0001'; end if;
+    if v_tower is not null and not exists (select 1 from public.towers where id = v_tower and project_id = v_project) then raise exception 'Torre não encontrada neste projeto.' using errcode = 'P0001'; end if;
+    v_info := jsonb_strip_nulls(jsonb_build_object('code', nullif(btrim(x->>'code'),''), 'type', nullif(btrim(x->>'type'),''), 'category', nullif(btrim(x->>'category'),''), 'reel', nullif(btrim(x->>'reel'),''), 'reel_type', nullif(btrim(x->>'reel_type'),''), 'position', nullif(btrim(x->>'position'),''), 'site', nullif(btrim(x->>'site'),'')));
+    if v_kind = 'steel' and nullif(x->>'volume_id','') is not null then
+      select * into v_vol from public.packaging_volumes where id = (x->>'volume_id')::uuid and project_id = v_project;
+      if v_vol.id is null then raise exception 'Volume da matriz não encontrado neste projeto.' using errcode = 'P0001'; end if;
+      v_name := private.volume_name(v_vol.id);
+      if v_type <> '' and v_type <> upper(private.volume_type_of(v_vol.id)) then raise exception 'Material incompatível: % é do tipo %, e o lançamento é para %.', v_name, private.volume_type_of(v_vol.id), v_type using errcode = 'P0001'; end if;
+      if not exists (select 1 from public.packaging_matrix_revisions where id = v_vol.matrix_revision_id and status = 'effective') then raise exception '% é de uma matriz que não está em vigor.', v_name using errcode = 'P0001'; end if;
+      if v_qty <> trunc(v_qty) or v_qty > 2000 then raise exception 'A quantidade de volumes deve ser um número inteiro, até 2.000 por linha.' using errcode = 'P0001'; end if;
+      if v_tower is not null then
+        perform private.check_fit(v_vol.id, v_tower, true); v_miss := private.tower_miss(v_tower, v_vol.id);
+        if v_miss is null then raise exception 'A torre % ainda não tem composição calculada. Lance sem indicar a torre.', (select number from public.towers where id = v_tower) using errcode = 'P0001'; end if;
+        if v_qty > v_miss then raise exception 'A torre % só precisa receber mais % de %.', (select number from public.towers where id = v_tower), greatest(0, v_miss), v_name using errcode = 'P0001'; end if;
+      end if;
+    elsif v_kind = 'steel' and x->>'description' ~* '\(\s*(VOL|\d+\s*/\s*VOL)' then
+      raise exception '% não está na matriz aprovada do tipo %.', btrim(x->>'description'), coalesce(nullif(v_type,''), 'informado') using errcode = 'P0001';
+    end if;
+    -- Mesma NF, fornecedor, romaneio, material e quantidade: é o mesmo lançamento, salvo confirmação de quem digita.
+    if v_inv <> '' then
+      select l.line_id into v_same from public.volume_labels l join public.inventory_receipts r on r.id = l.receipt_id
+       where l.project_id = v_project and l.state <> 'written_off' and l.line_id is not null and l.line_id <> all (v_new) and r.invoice_number = v_inv and r.supplier_id is not distinct from v_sup and l.kind = v_kind and l.romaneio = coalesce(btrim(x->>'romaneio'),'')
+         and (nullif(x->>'line_key','') is null or l.line_key is null) and case when v_vol.id is not null then l.packaging_volume_id = v_vol.id else l.packaging_volume_id is null and upper(btrim(l.description)) = upper(btrim(coalesce(x->>'description',''))) and upper(coalesce(l.info->>'type','')) = v_type end
+       group by l.line_id having sum(l.quantity) = v_qty limit 1;
+      if v_same is not null and nullif(x->>'line_key','') is not null then update public.volume_labels set line_key = x->>'line_key' where line_id = v_same; v_skip := v_skip + 1; continue; end if;
+      if v_same is not null and v_kind <> 'cable' and not coalesce((p->>'allow_repeat')::boolean, false) then raise exception 'Já existe um lançamento igual na NF %: % (% un.).', v_inv, coalesce(v_name, btrim(x->>'description')), trim_scale(v_qty) using errcode = 'P0001', hint = 'repeat'; end if;
+    end if;
+    v_new := v_new || v_line;
+    if v_vol.id is not null then
+      v_unit := coalesce(v_unit, v_total / v_qty, v_vol.weight_kg);
+      with n as (
+        insert into public.volume_labels (project_id, label_code, generated, receipt_id, packaging_volume_id, category_id, quantity, unit, weight_kg, unit_weight_kg, state, location_id, kind, line_id, line_key, romaneio, info)
+        select v_project, 'HUB-' || lpad(nextval('private.label_seq')::text, 6, '0'), true, v_rec, v_vol.id, v_vol.category_id, 1, 'VOL', v_unit, v_unit, case when v_loc is null then 'received' else 'stored' end, v_loc, 'steel', v_line, nullif(x->>'line_key',''), coalesce(btrim(x->>'romaneio'),''), v_info
+          from generate_series(1, v_qty::integer) returning id)
+      insert into public.inventory_movements (project_id, volume_label_id, kind, quantity, to_location_id, receipt_id, request_id, occurred_at, created_by) select v_project, n.id, 'receipt', 1, v_loc, v_rec, gen_random_uuid(), v_at, auth.uid() from n;
+      if v_tower is not null then for lb in select * from public.volume_labels where line_id = v_line order by label_code loop perform private.reserve(lb, v_tower); end loop; end if;
+      v_labels := v_labels + v_qty::integer;
+    else
+      if coalesce(btrim(x->>'description'),'') = '' then raise exception 'Informe a descrição de cada linha.' using errcode = 'P0001'; end if;
+      if v_kind = 'stub' and (v_info->>'type' is null or v_info->>'position' is null) then raise exception 'Informe o tipo de torre e a posição do stub.' using errcode = 'P0001'; end if;
+      v_total := coalesce(v_total, v_qty * v_unit); v_unit := coalesce(v_unit, case when v_kind <> 'cable' then v_total / v_qty end);
+      select id into v_cat from public.config_options where domain = 'material_category' and stage = case v_kind when 'stub' then case when x->>'description' ilike 'PINO%' then 'pin' else 'stub' end when 'steel' then 'other' else 'hardware' end order by is_system desc limit 1;
+      v_code := case when v_kind = 'cable' then upper(btrim(coalesce(x->>'reel',''))) else '' end;
+      if v_code <> '' and exists (select 1 from public.volume_labels where project_id = v_project and upper(btrim(label_code)) = v_code) then raise exception 'O carretel % já foi lançado neste projeto.', v_code using errcode = 'P0001'; end if;
+      with n as (
+        insert into public.volume_labels (project_id, label_code, generated, receipt_id, category_id, quantity, unit, weight_kg, unit_weight_kg, state, location_id, kind, line_id, line_key, romaneio, description, info)
+        values (v_project, case when v_code = '' then 'HUB-' || lpad(nextval('private.label_seq')::text, 6, '0') else v_code end, v_code = '', v_rec, v_cat, v_qty, upper(coalesce(nullif(btrim(x->>'unit'),''), case v_kind when 'cable' then 'M' when 'steel' then 'PC' else 'UN' end)), v_total, v_unit,
+          case when v_loc is null then 'received' else 'stored' end, v_loc, v_kind, v_line, nullif(x->>'line_key',''), coalesce(btrim(x->>'romaneio'),''), btrim(x->>'description'), v_info) returning id)
+      insert into public.inventory_movements (project_id, volume_label_id, kind, quantity, to_location_id, receipt_id, request_id, occurred_at, created_by) select v_project, n.id, 'receipt', v_qty, v_loc, v_rec, gen_random_uuid(), v_at, auth.uid() from n;
+      v_labels := v_labels + 1;
+    end if;
+    v_lines := v_lines + 1; v_name := null; v_same := null;
+  end loop;
+  if v_lines = 0 and v_rec = v_id then delete from public.inventory_receipts where id = v_rec; end if;
+  return jsonb_build_object('id', v_rec, 'lines', v_lines, 'labels', v_labels, 'skipped', v_skip);
+end $$;
+
+-- ================================================================ saída: torre obrigatória nos volumes e solicitação numerada sem repetição
+do $$ declare d text; begin
+  select pg_get_functiondef('public.save_shipment(jsonb)'::regprocedure) into d;
+  d := replace(d, 'v_key text; v_name text;', 'v_key text; v_name text; v_req jsonb := p->''request''; v_num text; v_main uuid;');
+  d := replace(d, '  update public.shipments set destination =', '  -- Número da solicitação: sequencial quando não informado, e nunca repetido no projeto.
+  if v_req is not null then
+    v_num := btrim(coalesce(v_req->>''number'', ''''));
+    if v_num = '''' then v_num := coalesce(nullif(s.request->>''number'', ''''), (coalesce((select max(substring(request->>''number'' from ''^[0-9]{1,9}'')::bigint) from public.shipments where project_id = v_project and id <> v_id), 0) + 1)::text); end if;
+    if v_num is distinct from s.request->>''number'' and exists (select 1 from public.shipments where project_id = v_project and id <> v_id and upper(btrim(request->>''number'')) = upper(v_num)) then raise exception ''A solicitação % já existe neste projeto.'', v_num using errcode = ''P0001''; end if;
+    v_req := v_req || jsonb_build_object(''number'', v_num);
+  end if;
+  v_main := nullif(coalesce(v_req, s.request)->>''tower_id'', '''')::uuid;
+  update public.shipments set destination =');
+  d := replace(d, 'request = coalesce(p->''request'', request)', 'request = coalesce(v_req, request)');
+  d := replace(d, 'v_key := ''V:'' || v_vol.configuration; v_name := v_vol.label;', 'v_key := ''V:'' || v_vol.configuration; v_name := private.volume_name(v_vol.id); v_tower := coalesce(v_tower, v_main);
+      if v_tower is null then raise exception ''Informe a torre de %.'', v_name using errcode = ''P0001''; end if;
+      perform private.check_fit(v_vol.id, v_tower, true);');
+  if d not like '%v_req || jsonb_build_object%' or d not like '%coalesce(v_req, request)%' or d not like '%private.check_fit(v_vol.id, v_tower, true)%' then raise exception 'A gravação da solicitação não foi atualizada.'; end if;
+  execute d;
+end $$;
+
+-- ================================================================ romaneio emitido: número sequencial, revisões e arquivo guardado
+create table public.shipment_documents (
+  id uuid primary key default gen_random_uuid(), project_id uuid not null, shipment_id uuid not null, number integer not null check (number > 0), revision integer not null default 0 check (revision >= 0),
+  content_hash text not null, document_id uuid, issued_by uuid references public.users_profiles(id), issued_at timestamptz not null default now(),
+  unique (shipment_id, revision), unique (project_id, number, revision),
+  foreign key (project_id, shipment_id) references public.shipments(project_id, id), foreign key (project_id, document_id) references public.documents(project_id, id));
+alter table public.shipment_documents enable row level security;
+revoke all on public.shipment_documents from public, anon, authenticated; grant select on public.shipment_documents to authenticated;
+create policy project_read on public.shipment_documents for select to authenticated using (private.can_view(project_id));
+
+-- Tudo o que aparece impresso. Se nada mudou, o romaneio já emitido é devolvido; se mudou, sai uma revisão nova com o mesmo número.
+create function private.shipment_hash(p_shipment uuid) returns text language sql stable security definer set search_path = '' as $$
+  select md5(jsonb_build_array(s.number, s.destination, s.scheduled_on, s.vehicle_plate, s.driver_name, s.notes, s.shipped_at, s.request, c.name, p.name, p.voltage_kv, (select data from public.project_templates where project_id = s.project_id),
+      (select jsonb_agg(jsonb_build_array(l.label_code, i.tower_id, i.info, l.quantity, l.weight_kg, i.state) order by l.label_code) from public.shipment_items i join public.volume_labels l on l.id = i.volume_label_id where i.shipment_id = s.id and i.state = 'active'),
+      (select e.id from public.engineering_revisions e where e.project_id = s.project_id and e.status = 'effective' order by e.sequence desc limit 1))::text)
+    from public.shipments s join public.projects p on p.id = s.project_id left join public.companies c on c.id = s.carrier_id where s.id = p_shipment $$;
+create function public.issue_romaneio(p_shipment uuid) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare s public.shipments; d public.shipment_documents; h text;
+begin
+  select * into s from public.shipments where id = p_shipment;
+  if s.id is null then raise exception 'Ordem não encontrada.' using errcode = 'P0001'; end if;
+  perform private.require(s.project_id, 'shipment.manage');
+  perform pg_advisory_xact_lock(hashtext('romaneio' || s.project_id::text)); h := private.shipment_hash(p_shipment);
+  if not exists (select 1 from public.shipment_items where shipment_id = p_shipment and state = 'active') then raise exception 'A solicitação não tem materiais.' using errcode = 'P0001'; end if;
+  select * into d from public.shipment_documents where shipment_id = p_shipment order by revision desc limit 1;
+  if d.id is null or (d.content_hash <> h and d.document_id is not null) then
+    insert into public.shipment_documents (project_id, shipment_id, number, revision, content_hash, issued_by)
+    values (s.project_id, p_shipment, coalesce(d.number, (select coalesce(max(number), 0) + 1 from public.shipment_documents where project_id = s.project_id)), coalesce(d.revision + 1, 0), h, auth.uid()) returning * into d;
+  elsif d.content_hash <> h then update public.shipment_documents set content_hash = h, issued_at = now(), issued_by = auth.uid() where id = d.id returning * into d; end if;
+  return jsonb_build_object('id', d.id, 'number', d.number, 'revision', d.revision, 'at', d.issued_at, 'path', (select storage_path from public.documents where id = d.document_id));
+end $$;
+create function public.attach_romaneio(p_document uuid, p_file jsonb) returns void language plpgsql security definer set search_path = '' as $$
+declare d public.shipment_documents;
+begin
+  select * into d from public.shipment_documents where id = p_document for update;
+  if d.id is null then raise exception 'Romaneio não encontrado.' using errcode = 'P0001'; end if;
+  perform private.require(d.project_id, 'shipment.manage');
+  if d.document_id is null then update public.shipment_documents set document_id = private.add_document(d.project_id, 'shipment_evidence', p_file) where id = d.id; end if;
+end $$;
+do $$ declare d text; begin
+  select pg_get_functiondef('public.shipments_overview(uuid)'::regprocedure) into d;
+  d := replace(d, 'where k.shipment_id = s.id) files', 'where k.shipment_id = s.id) files, (select jsonb_agg(jsonb_build_object(''number'', q.number, ''revision'', q.revision, ''at'', q.issued_at, ''by'', uu.full_name, ''path'', dd.storage_path, ''current'', q.content_hash = private.shipment_hash(s.id)) order by q.revision desc) from public.shipment_documents q join public.documents dd on dd.id = q.document_id left join public.users_profiles uu on uu.id = q.issued_by where q.shipment_id = s.id) docs');
+  if d not like '%) docs%' then raise exception 'A consulta de saídas não foi atualizada.'; end if; execute d;
+end $$;
+
+-- ================================================================ data prevista de montagem
+create table public.tower_plans (tower_id uuid primary key, project_id uuid not null, planned_on date not null, updated_by uuid references public.users_profiles(id), updated_at timestamptz not null default now(), foreign key (project_id, tower_id) references public.towers(project_id, id));
+create index on public.tower_plans (project_id);
+alter table public.tower_plans enable row level security;
+revoke all on public.tower_plans from public, anon, authenticated; grant select on public.tower_plans to authenticated;
+create policy project_read on public.tower_plans for select to authenticated using (private.can_view(project_id));
+-- Recebe pares torre e data. Data vazia retira a previsão. Devolve as torres que não existem, sem gravar as demais pela metade.
+create function public.set_tower_plans(p_project uuid, p_items jsonb) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_bad jsonb; n integer;
+begin
+  perform private.require(p_project, 'assembly.release');
+  select jsonb_agg(distinct x->>'number') into v_bad from jsonb_array_elements(p_items) x where not exists (select 1 from public.towers t where t.project_id = p_project and upper(t.number) = upper(btrim(x->>'number')));
+  if v_bad is not null then return jsonb_build_object('saved', 0, 'unknown', v_bad); end if;
+  delete from public.tower_plans where project_id = p_project and tower_id in (select t.id from public.towers t join jsonb_array_elements(p_items) x on upper(t.number) = upper(btrim(x->>'number')) where t.project_id = p_project and nullif(x->>'date','') is null);
+  insert into public.tower_plans (tower_id, project_id, planned_on, updated_by) select distinct on (t.id) t.id, p_project, (x.v->>'date')::date, auth.uid() from jsonb_array_elements(p_items) with ordinality x(v, i) join public.towers t on t.project_id = p_project and upper(t.number) = upper(btrim(x.v->>'number')) where nullif(x.v->>'date','') is not null order by t.id, x.i desc
+  on conflict (tower_id) do update set planned_on = excluded.planned_on, updated_by = excluded.updated_by, updated_at = now();
+  get diagnostics n = row_count; return jsonb_build_object('saved', n, 'unknown', '[]'::jsonb);
+end $$;
+do $$ declare d text; begin
+  select pg_get_functiondef('public.line_status(uuid)'::regprocedure) into d;
+  d := replace(d, 'a.updated_at, tt.code type,', 'a.updated_at, tt.code type, (select planned_on from public.tower_plans q where q.tower_id = t.id) plan,');
+  d := replace(d, '''ready_on'', ready_on)', '''ready_on'', ready_on, ''plan'', plan)');
+  if d not like '%tower_plans%' or d not like '%''plan'', plan%' then raise exception 'A situação da linha não foi atualizada.'; end if; execute d;
+end $$;
+
+-- ================================================================ liberação automática
+-- Torre apta está liberada: ao iniciar a montagem, os volumes que o cálculo destinou a ela são reservados e a liberação fica registrada.
+create function private.hold_tower(p_tower uuid) returns integer language plpgsql security definer set search_path = '' as $$
+declare a public.tower_aptitude; x jsonb; l public.volume_labels; n integer := 0; k integer;
+begin
+  select * into a from public.tower_aptitude where tower_id = p_tower;
+  perform pg_advisory_xact_lock(hashtext('allocate' || a.project_id::text));
+  for x in select * from jsonb_array_elements(a.alloc) y where (y->>3)::integer > 0 loop
+    k := 0;
+    for l in select q.* from public.volume_labels q join public.inventory_receipts rc on rc.id = q.receipt_id where q.project_id = a.project_id and q.packaging_volume_id = (x->>0)::uuid and q.state in ('received','stored') and q.divergence is null and q.inner_check <> 'divergent' and q.tower_id is null
+        and not exists (select 1 from public.inventory_reservations z where z.volume_label_id = q.id and z.released_at is null) order by rc.received_on, q.label_code limit (x->>3)::integer for update of q loop perform private.reserve(l, p_tower); k := k + 1; n := n + 1; end loop;
+    if k < (x->>3)::integer then raise exception 'O material desta torre acabou de mudar. Atualize e tente de novo.' using errcode = 'P0001'; end if;
+  end loop;
+  return n;
+end $$;
+do $$ declare d text; begin
+  select pg_get_functiondef('public.record_assembly(jsonb)'::regprocedure) into d;
+  d := replace(d, '  if v_stage in (''in_progress'',''done'') and a.released_at is null then raise exception ''Libere a torre para montagem antes de apontar o início.''', '  if v_stage in (''in_progress'',''done'') and a.released_at is null and exists (select 1 from public.tower_aptitude where tower_id = a.tower_id and apt) then
+    perform private.hold_tower(a.tower_id);
+    update public.assembly_records set released_at = now(), released_by = auth.uid(), release_note = ''Liberação automática: material completo'' where id = a.id returning * into a;
+    insert into public.assembly_history (project_id, assembly_record_id, status_id, progress_pct, reference_date, notes, recorded_by) values (a.project_id, a.id, private.stage_id(''assembly_status'',''released''), a.progress_pct, coalesce(v_start, v_today), ''Liberação automática: material completo'', auth.uid());
+  end if;
+  if v_stage in (''in_progress'',''done'') and a.released_at is null then raise exception ''O material desta torre não está completo. Libere com justificativa antes de apontar o início.''');
+  if d not like '%hold_tower%' then raise exception 'O apontamento não foi atualizado.'; end if; execute d;
+  select pg_get_functiondef('public.release_tower(uuid,text)'::regprocedure) into d;
+  d := replace(d, '  select sum(needed), sum(received) into', '  if exists (select 1 from public.tower_aptitude where tower_id = p_tower and apt) then perform private.hold_tower(p_tower); end if;
+  select sum(needed), sum(received) into');
+  if d not like '%hold_tower%' then raise exception 'A liberação não foi atualizada.'; end if; execute d;
+end $$;
+
+-- ================================================================ privilégios
+revoke all on function private.tower_type_of(uuid), private.volume_type_of(uuid), private.volume_name(uuid), private.check_fit(uuid, uuid, boolean), private.guard_label(), private.guard_reservation(), private.guard_shipment_item(), private.tower_miss(uuid, uuid), private.shipment_hash(uuid), private.hold_tower(uuid) from public, anon, authenticated;
+revoke all on function public.issue_romaneio(uuid), public.attach_romaneio(uuid, jsonb), public.set_tower_plans(uuid, jsonb) from public, anon;
+grant execute on function public.issue_romaneio(uuid), public.attach_romaneio(uuid, jsonb), public.set_tower_plans(uuid, jsonb) to authenticated;
+-- LT Control · Recebimento como documento único: número próprio, várias categorias na mesma gravação e dados de transporte.
+-- Nada é apagado: entram duas colunas, e os recebimentos existentes ganham número na ordem em que foram registrados.
+
+alter table public.inventory_receipts add column number integer check (number > 0), add column delivered_on date;
+with n as (select id, row_number() over (partition by project_id order by confirmed_at nulls last, received_on, id) i from public.inventory_receipts)
+update public.inventory_receipts r set number = n.i from n where n.id = r.id;
+alter table public.inventory_receipts add constraint receipts_number_uq unique (project_id, number);
+create function private.number_receipt() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if new.number is null then
+    perform pg_advisory_xact_lock(hashtext('receipt-number' || new.project_id::text));
+    new.number := (select coalesce(max(number), 0) + 1 from public.inventory_receipts where project_id = new.project_id);
+  end if;
+  return new;
+end $$;
+create trigger number_receipt before insert on public.inventory_receipts for each row execute function private.number_receipt();
+
+-- Um documento, várias categorias, uma transação: ou entra tudo, ou não entra nada. Cada categoria passa pelas mesmas regras do lançamento.
+create function public.register_document(p jsonb) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_project uuid := (p->>'project_id')::uuid; v_id uuid := (p->>'id')::uuid; k text; r jsonb; v_rec uuid; v_lines integer := 0; v_labels integer := 0; v_first boolean := true; v_del date := nullif(p->>'delivered_on','')::date;
+begin
+  perform private.require(v_project, 'receipt.create');
+  if exists (select 1 from public.inventory_receipts where id = v_id) then return jsonb_build_object('id', v_id, 'number', (select number from public.inventory_receipts where id = v_id), 'repeated', true, 'lines', 0, 'labels', 0); end if;
+  if jsonb_array_length(coalesce(p->'lines','[]')) = 0 then raise exception 'Inclua pelo menos um item.' using errcode = 'P0001'; end if;
+  if v_del > (now() at time zone 'America/Sao_Paulo')::date then raise exception 'A data da entrega não pode ser futura.' using errcode = 'P0001'; end if;
+  if nullif(p->>'carrier_id','') is not null and not exists (select 1 from public.companies where id = (p->>'carrier_id')::uuid) then raise exception 'Transportadora não encontrada.' using errcode = 'P0001'; end if;
+  for k in select x->>'kind' from jsonb_array_elements(p->'lines') with ordinality o(x, i) group by 1 order by min(i) loop
+    r := public.register_entries((p - 'lines') || jsonb_build_object('id', case when v_first then v_id else gen_random_uuid() end, 'kind', k, 'lines', (select jsonb_agg(x order by i) from jsonb_array_elements(p->'lines') with ordinality o(x, i) where x->>'kind' is not distinct from k)));
+    v_first := false; v_rec := coalesce(v_rec, (r->>'id')::uuid); v_lines := v_lines + (r->>'lines')::integer; v_labels := v_labels + (r->>'labels')::integer;
+  end loop;
+  -- A mesma NF pode ter entrado antes: o que já estava preenchido permanece.
+  update public.inventory_receipts set carrier_id = coalesce(carrier_id, nullif(p->>'carrier_id','')::uuid), vehicle_plate = coalesce(nullif(vehicle_plate,''), upper(btrim(coalesce(p->>'plate','')))), delivered_on = coalesce(delivered_on, v_del),
+         notes = case when id = v_id or coalesce(btrim(p->>'notes'),'') in ('', notes) then notes else concat_ws(E'\n', nullif(notes,''), btrim(p->>'notes')) end where id = v_rec;
+  return jsonb_build_object('id', v_rec, 'number', (select number from public.inventory_receipts where id = v_rec), 'joined', v_rec <> v_id, 'lines', v_lines, 'labels', v_labels);
+end $$;
+
+-- Edição controlada: só dados complementares. NF, datas e materiais seguem as regras de ajuste e cancelamento. A auditoria guarda o antes e o depois.
+create function public.update_receipt(p_id uuid, p jsonb) returns void language plpgsql security definer set search_path = '' as $$
+declare v_project uuid; v_del date := nullif(p->>'delivered_on','')::date;
+begin
+  select project_id into v_project from public.inventory_receipts where id = p_id;
+  if v_project is null then raise exception 'Recebimento não encontrado.' using errcode = 'P0001'; end if;
+  perform private.require(v_project, 'receipt.create');
+  if v_del > (now() at time zone 'America/Sao_Paulo')::date then raise exception 'A data da entrega não pode ser futura.' using errcode = 'P0001'; end if;
+  update public.inventory_receipts set carrier_id = nullif(p->>'carrier_id','')::uuid, vehicle_plate = upper(btrim(coalesce(p->>'plate',''))), delivered_on = v_del, purchase_order = btrim(coalesce(p->>'order','')), notes = coalesce(p->>'notes','') where id = p_id;
+end $$;
+
+do $$ declare d text; begin
+  select pg_get_functiondef('public.receipts_overview(uuid)'::regprocedure) into d;
+  d := replace(d, 'select r.id, r.received_on,', 'select r.id, r.number, r.delivered_on, r.carrier_id, r.received_on,');
+  if d not like '%r.number, r.delivered_on%' then raise exception 'A consulta de recebimentos não foi atualizada.'; end if; execute d;
+  select pg_get_functiondef('public.entries_overview(uuid)'::regprocedure) into d;
+  d := replace(d, '''invoice'', r.invoice_number,', '''invoice'', r.invoice_number, ''number'', r.number,');
+  if d not like '%''number'', r.number%' then raise exception 'A consulta de lançamentos não foi atualizada.'; end if; execute d;
+end $$;
+
+revoke all on function private.number_receipt() from public, anon, authenticated;
+revoke all on function public.register_document(jsonb), public.update_receipt(uuid, jsonb) from public, anon;
+grant execute on function public.register_document(jsonb), public.update_receipt(uuid, jsonb) to authenticated;
+-- LT Control · Operação simplificada: saída em um passo, material excedente aceito com confirmação, cadastro de materiais, estoque filtrado,
+-- histórico real para o 4D, cancelamento rastreável e registro de cópias de segurança. Nada é apagado.
+
+-- Troca um trecho de uma função já existente e recusa a migration se o trecho não estiver lá.
+create function private.patch(p_fn regprocedure, p_from text, p_to text) returns void language plpgsql set search_path = '' as $$
+declare d text := pg_get_functiondef(p_fn);
+begin
+  if position(p_from in d) = 0 then raise exception 'Trecho não encontrado em %: %', p_fn, left(p_from, 80); end if;
+  execute replace(d, p_from, p_to);
+end $$;
+
+-- ================================================================ recebimento: excedente e não previsto entram, com confirmação de quem digita
+-- Sem a confirmação (allow_extra) as mensagens continuam. Com ela, o que passa da necessidade da torre fica livre no estoque geral.
+select private.patch('public.register_entries(jsonb)', '(''steel'',''cable'',''insulator'',''fastener'',''stub'')', '(''steel'',''cable'',''insulator'',''fastener'',''stub'',''other'')');
+select private.patch('public.register_entries(jsonb)', 'v_inv text :=', 'v_ok boolean := coalesce((p->>''allow_extra'')::boolean, false); v_inv text :=');
+select private.patch('public.register_entries(jsonb)', 'perform private.check_fit(v_vol.id, v_tower, true); v_miss := private.tower_miss(v_tower, v_vol.id);', 'perform private.check_fit(v_vol.id, v_tower, false); v_miss := private.tower_miss(v_tower, v_vol.id);
+        if v_miss is null and not v_ok and exists (select 1 from public.tower_compositions c join public.tower_revisions r on r.id = c.tower_revision_id where r.tower_id = v_tower and c.status = ''calculated'') then
+          raise exception ''A composição da torre % não tem %.'', (select number from public.towers where id = v_tower), v_name using errcode = ''P0001'', hint = ''extra''; end if;');
+select private.patch('public.register_entries(jsonb)', 'if v_miss is null then raise exception', 'if v_ok then v_info := v_info || jsonb_build_object(''extra'', greatest(0, v_qty - greatest(0, coalesce(v_miss, 0)))); v_miss := least(v_qty, greatest(0, coalesce(v_miss, 0))); end if;
+        if v_miss is null then raise exception');
+select private.patch('public.register_entries(jsonb)', 'if v_qty > v_miss then raise exception ''A torre % só precisa receber mais % de %.'', (select number from public.towers where id = v_tower), greatest(0, v_miss), v_name using errcode = ''P0001''; end if;', 'if v_qty > v_miss and not v_ok then raise exception ''A torre % só precisa receber mais % de %.'', (select number from public.towers where id = v_tower), greatest(0, v_miss), v_name using errcode = ''P0001'', hint = ''extra''; end if;');
+select private.patch('public.register_entries(jsonb)', 'where line_id = v_line order by label_code loop perform private.reserve', 'where line_id = v_line order by label_code limit v_miss loop perform private.reserve');
+select private.patch('public.register_entries(jsonb)', 'elsif v_kind = ''steel'' and x->>''description'' ~*', 'elsif v_kind = ''steel'' and not v_ok and x->>''description'' ~*');
+select private.patch('public.register_entries(jsonb)', '(v_type,''''), ''informado'') using errcode = ''P0001'';', '(v_type,''''), ''informado'') using errcode = ''P0001'', hint = ''extra'';');
+select private.patch('public.register_entries(jsonb)', 'when ''steel'' then ''other'' else ''hardware'' end', 'when ''steel'' then ''other'' when ''other'' then ''other'' else ''hardware'' end');
+
+-- ================================================================ cadastro de materiais que não vêm da matriz de embalagem
+create table public.item_catalog (
+  id uuid primary key default gen_random_uuid(), project_id uuid not null references public.projects(id), kind text not null check (kind in ('steel','cable','insulator','fastener','stub','other')),
+  code text not null default '', description text not null check (btrim(description) <> ''), type text not null default '', category text not null default '', unit text not null default 'UN', unit_weight_kg numeric check (unit_weight_kg > 0),
+  is_active boolean not null default true, updated_by uuid references public.users_profiles(id), updated_at timestamptz not null default now());
+create unique index item_catalog_uq on public.item_catalog (project_id, kind, upper(btrim(description)), upper(btrim(type)));
+alter table public.item_catalog enable row level security;
+revoke all on public.item_catalog from public, anon, authenticated; grant select on public.item_catalog to authenticated;
+create policy project_read on public.item_catalog for select to authenticated using (private.can_view(project_id));
+create trigger audit after insert or update or delete on public.item_catalog for each row execute function private.audit();
+create function public.save_catalog(p_project uuid, p_items jsonb) returns integer language plpgsql security definer set search_path = '' as $$
+declare n integer;
+begin
+  perform private.require(p_project, 'material.manage');
+  if exists (select 1 from jsonb_array_elements(p_items) x where coalesce(btrim(x->>'description'),'') = '') then raise exception 'Informe a descrição de cada material.' using errcode = 'P0001'; end if;
+  insert into public.item_catalog (project_id, kind, code, description, type, category, unit, unit_weight_kg, is_active, updated_by)
+  select distinct on (x->>'kind', upper(btrim(x->>'description')), upper(btrim(coalesce(x->>'type','')))) p_project, x->>'kind', btrim(coalesce(x->>'code','')), btrim(x->>'description'), btrim(coalesce(x->>'type','')), btrim(coalesce(x->>'category','')), upper(coalesce(nullif(btrim(x->>'unit'),''),'UN')), nullif(x->>'unit_weight','')::numeric, coalesce((x->>'is_active')::boolean, true), auth.uid()
+    from jsonb_array_elements(p_items) with ordinality o(x, i) order by x->>'kind', upper(btrim(x->>'description')), upper(btrim(coalesce(x->>'type',''))), i desc
+  on conflict (project_id, kind, upper(btrim(description)), upper(btrim(type))) do update set code = case when excluded.code = '' then item_catalog.code else excluded.code end, category = case when excluded.category = '' then item_catalog.category else excluded.category end,
+     unit = excluded.unit, unit_weight_kg = coalesce(excluded.unit_weight_kg, item_catalog.unit_weight_kg), is_active = excluded.is_active, updated_by = excluded.updated_by, updated_at = now();
+  get diagnostics n = row_count; return n;
+end $$;
+-- Cadastrados mais os que já foram recebidos: quem lança escolhe da lista, sem digitar de novo.
+create function public.catalog(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with r as (select l.kind, upper(btrim(l.description)) d, upper(btrim(coalesce(l.info->>'type',''))) t, max(btrim(l.description)) description, max(btrim(coalesce(l.info->>'type',''))) type, max(coalesce(l.info->>'code','')) code, max(coalesce(l.info->>'category','')) category, max(l.unit) unit, max(l.unit_weight_kg) w
+         from public.volume_labels l where l.project_id = p_project and l.packaging_volume_id is null and l.kind is not null and l.state <> 'written_off' and btrim(l.description) <> '' group by 1, 2, 3),
+  c as (select * from public.item_catalog where project_id = p_project)
+  select case when private.can_view(p_project) then coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'kind', coalesce(c.kind, r.kind), 'code', coalesce(nullif(c.code,''), r.code, ''), 'description', coalesce(c.description, r.description), 'type', coalesce(c.type, r.type), 'category', coalesce(nullif(c.category,''), r.category, ''), 'unit', coalesce(c.unit, r.unit), 'unit_weight', coalesce(c.unit_weight_kg, r.w), 'active', coalesce(c.is_active, true), 'received', r.d is not null)
+      order by coalesce(c.kind, r.kind), coalesce(c.description, r.description)), '[]') end
+    from c full join r on r.kind = c.kind and r.d = upper(btrim(c.description)) and r.t = upper(btrim(c.type)) $$;
+
+-- ================================================================ saída em um passo
+alter table public.config_options drop constraint config_options_stage_valid, add constraint config_options_stage_valid check (case domain
+    when 'project_status'    then stage in ('planned','active','suspended','closed')
+    when 'shipment_status'   then stage in ('preparing','picking','waiting_load','loaded','in_transit','delivered','divergent','cancelled')
+    when 'assembly_status'   then stage in ('not_started','waiting_material','material_available','released','in_progress','done','pending_issue')
+    when 'material_category' then stage in ('base','extension','leg','mast','stub','pin','hardware','other')
+    when 'location_kind'     then stage in ('street','block','position','open_area','special_area')
+  end);
+insert into public.config_options (domain, code, label, stage, color, sort_order, is_system) values ('shipment_status','cancelled','Cancelada','cancelled','slate',8,true);
+
+-- Data informada pelo usuário para a operação em curso. Sem ela, vale o momento da gravação.
+create or replace function private.log_move(l public.volume_labels, p_kind text, p_to uuid default null, p_tower uuid default null, p_shipment uuid default null, p_reason text default '', p_at timestamptz default now()) returns void
+language sql security definer set search_path = '' as $$
+  insert into public.inventory_movements (project_id, volume_label_id, kind, quantity, from_location_id, to_location_id, tower_id, receipt_id, shipment_id, reason, request_id, occurred_at, created_by)
+  values (l.project_id, l.id, p_kind, l.quantity, l.location_id, p_to, p_tower, case when p_kind = 'receipt' then l.receipt_id end, p_shipment, coalesce(p_reason,''), gen_random_uuid(), case when p_at = now() then coalesce(nullif(current_setting('lt.moved_at', true), '')::timestamptz, p_at) else p_at end, auth.uid()) $$;
+select private.patch('public.advance_shipment(uuid,uuid,uuid[],text)', 'coalesce(shipped_at, now())', 'coalesce(shipped_at, nullif(current_setting(''lt.moved_at'', true), '''')::timestamptz, now())');
+select private.patch('public.advance_shipment(uuid,uuid,uuid[],text)', 's.stage in (''delivered'',''divergent'')', 's.stage in (''delivered'',''divergent'',''cancelled'')');
+select private.patch('public.advance_shipment(uuid,uuid,uuid[],text)', 'if v_to is null or', 'if v_to = ''cancelled'' then raise exception ''Use o cancelamento da saída, com justificativa.'' using errcode = ''P0001''; end if;
+  if v_to is null or');
+
+-- Volume de torre pode sair para outra finalidade, sem torre, desde que o motivo seja informado. A aptidão das torres é refeita com o que sobrou.
+select private.patch('private.guard_shipment_item()', 'if new.tower_id is null then', 'if new.tower_id is null and coalesce(btrim(new.info->>''other''),'''') <> '''' then return new; end if;
+  if new.tower_id is null then');
+select private.patch('public.save_shipment(jsonb)', 'v_tower := coalesce(v_tower, v_main);', 'if coalesce(btrim(x->>''other''),'''') <> '''' then v_tower := null; v_info := v_info || jsonb_build_object(''other'', btrim(x->>''other'')); else v_tower := coalesce(v_tower, v_main); end if;');
+select private.patch('public.save_shipment(jsonb)', 'if v_tower is null then raise exception ''Informe a torre de %.''', 'if v_tower is null and not v_info ? ''other'' then raise exception ''Informe a torre de %.''');
+
+-- Grava, baixa o estoque e registra a saída na mesma transação: ou acontece tudo, ou nada.
+create function public.register_exit(p jsonb) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_id uuid := (p->>'id')::uuid; v_project uuid := (p->>'project_id')::uuid; v_on date := nullif(p->>'shipped_on','')::date; v_today date := (now() at time zone 'America/Sao_Paulo')::date; v_bad text; s record;
+begin
+  perform private.require(v_project, 'shipment.confirm');
+  select x.id, x.number, x.project_id, o.stage into s from public.shipments x join public.config_options o on o.id = x.status_id where x.id = v_id;
+  if s.id is not null and s.project_id = v_project and s.stage in ('in_transit','delivered','divergent') then return jsonb_build_object('id', s.id, 'number', s.number, 'repeated', true); end if;
+  if v_on is null or v_on > v_today then raise exception 'Informe a data da saída, sem data futura.' using errcode = 'P0001'; end if;
+  if v_on < v_today then perform set_config('lt.moved_at', ((v_on + time '12:00') at time zone 'America/Sao_Paulo')::text, true); end if;
+  perform public.save_shipment(p || jsonb_build_object('scheduled_on', v_on));
+  select coalesce(private.volume_name(l.packaging_volume_id), l.description) into v_bad from public.shipment_items i join public.volume_labels l on l.id = i.volume_label_id join public.inventory_receipts r on r.id = l.receipt_id where i.shipment_id = v_id and i.state = 'active' and r.received_on > v_on limit 1;
+  if v_bad is not null then raise exception 'A data da saída é anterior ao recebimento de %.', v_bad using errcode = 'P0001'; end if;
+  perform public.advance_shipment(v_id, private.stage_id('shipment_status','in_transit'), null, null);
+  perform set_config('lt.moved_at', '', true);
+  return jsonb_build_object('id', v_id, 'number', (select number from public.shipments where id = v_id));
+end $$;
+
+-- Cancelar não apaga: o material volta ao pátio com registro, e a ordem fica como cancelada, com motivo e autor.
+create function public.cancel_shipment(p_shipment uuid, p_reason text) returns integer language plpgsql security definer set search_path = '' as $$
+declare s record; i record; l public.volume_labels; n integer := 0;
+begin
+  select x.*, o.stage into s from public.shipments x join public.config_options o on o.id = x.status_id where x.id = p_shipment for update of x;
+  if s.id is null then raise exception 'Ordem não encontrada.' using errcode = 'P0001'; end if;
+  perform private.require(s.project_id, 'shipment.confirm'); perform private.require(s.project_id, 'stock.adjust');
+  if coalesce(btrim(p_reason),'') = '' then raise exception 'Informe a justificativa do cancelamento.' using errcode = 'P0001'; end if;
+  if s.stage in ('delivered','divergent','cancelled') then raise exception 'Esta ordem já foi encerrada. Corrija por devolução de cada material.' using errcode = 'P0001'; end if;
+  for i in select * from public.shipment_items where shipment_id = p_shipment and state = 'active' order by volume_label_id loop
+    select * into l from public.volume_labels where id = i.volume_label_id for update;
+    if s.stage = 'in_transit' and l.state <> 'shipped' then raise exception 'O material % já mudou de situação. Corrija por devolução.', l.label_code using errcode = 'P0001'; end if;
+    update public.shipment_items set state = 'returned' where id = i.id;
+    perform private.log_move(l, 'return', l.location_id, i.tower_id, p_shipment, 'Saída cancelada: ' || btrim(p_reason));
+    update public.volume_labels set state = case when location_id is null then 'received' else 'stored' end, version = version + 1 where id = l.id; n := n + 1;
+  end loop;
+  update public.shipments set status_id = private.stage_id('shipment_status','cancelled'), notes = concat_ws(E'\n', nullif(notes,''), 'Cancelada: ' || btrim(p_reason)), version = version + 1 where id = p_shipment;
+  return n;
+end $$;
+
+-- ================================================================ estoque físico com filtro por fornecedor, localização e torre
+drop function public.stock_summary(uuid);
+create function public.stock_summary(p_project uuid, f jsonb default '{}') returns jsonb language sql stable security definer set search_path = '' as $$
+  with lo as (select a.id, concat_ws(' / ', b.code, a.code) spot from public.inventory_locations a left join public.inventory_locations b on b.id = a.parent_id where a.project_id = p_project),
+  l as (
+    select case when l.packaging_volume_id is not null then 'V:' || l.packaging_volume_id else coalesce(private.item_key(l), 'E:' || coalesce(l.description,'')) end key, l.*, (l.divergence is not null or l.inner_check = 'divergent') bad, r.id is not null held, c.name supplier, lo.spot
+      from public.volume_labels l join public.inventory_receipts rc on rc.id = l.receipt_id left join public.companies c on c.id = rc.supplier_id left join lo on lo.id = l.location_id left join public.inventory_reservations r on r.volume_label_id = l.id and r.released_at is null
+     where l.project_id = p_project and l.state <> 'written_off' and (coalesce(f->>'supplier','') = '' or c.name = f->>'supplier') and (coalesce(f->>'location','') = '' or (f->>'location' = 'none' and l.location_id is null and l.state in ('received','stored','picked')) or lo.spot = f->>'location')
+       and (coalesce(f->>'tower','') = '' or r.tower_id = (f->>'tower')::uuid or exists (select 1 from public.shipment_items i where i.volume_label_id = l.id and i.state = 'active' and i.tower_id = (f->>'tower')::uuid))),
+  g as (select key, (array_agg(packaging_volume_id))[1] volume_id, coalesce((array_agg(kind))[1], 'steel') kind, max(description) description, max(info->>'type') t, max(info->>'code') code, (array_agg(category_id))[1] category_id, max(unit) unit, count(*) labels,
+      sum(quantity) received, coalesce(sum(quantity) filter (where state in ('received','stored') and not held and not bad),0) free, coalesce(sum(quantity) filter (where state in ('received','stored','picked') and (held or state = 'picked') and not bad),0) reserved,
+      coalesce(sum(quantity) filter (where state in ('received','stored','picked') and bad),0) divergent, coalesce(sum(quantity) filter (where state = 'shipped'),0) transit, coalesce(sum(quantity) filter (where state = 'delivered'),0) site, coalesce(sum(quantity) filter (where state = 'consumed'),0) consumed,
+      coalesce(sum(quantity) filter (where state in ('received','stored','picked')),0) balance, coalesce(sum(weight_kg) filter (where state in ('received','stored','picked')),0) weight, count(distinct location_id) filter (where state in ('received','stored','picked')) places,
+      count(*) filter (where location_id is null and state in ('received','picked')) loose, coalesce(jsonb_agg(distinct supplier) filter (where supplier is not null), '[]') suppliers, coalesce(jsonb_agg(distinct spot) filter (where spot is not null and state in ('received','stored','picked')), '[]') spots from l group by key)
+  select case when private.can_view(p_project) then coalesce(jsonb_agg(jsonb_build_object('key', g.key, 'volume_id', g.volume_id, 'kind', g.kind, 'label', coalesce(v.label, nullif(g.description,''), o.label, 'Não identificado'), 'type', coalesce(tt.code, g.t), 'group', o.label, 'code', g.code, 'sap', c.sap, 'unit', g.unit, 'labels', g.labels,
+      'received', g.received, 'free', g.free, 'reserved', g.reserved, 'divergent', g.divergent, 'transit', g.transit, 'site', g.site, 'consumed', g.consumed, 'shipped', g.transit + g.site + g.consumed, 'balance', g.balance, 'weight', g.weight, 'places', g.places, 'loose', g.loose, 'suppliers', g.suppliers, 'spots', g.spots) order by g.kind, tt.code, o.sort_order, v.measure_m, v.volume_index, g.description), '[]') end
+    from g left join public.packaging_volumes v on v.id = g.volume_id left join public.packaging_matrix_revisions mr on mr.id = v.matrix_revision_id left join public.packaging_matrices m on m.id = mr.matrix_id left join public.tower_types tt on tt.id = m.tower_type_id
+    left join public.config_options o on o.id = g.category_id left join public.item_codes c on c.project_id = p_project and c.item = case when v.id is null then g.key else 'V:' || v.configuration end $$;
+
+-- ================================================================ situação da linha: volumes da torre que já saíram do pátio
+select private.patch('public.line_status(uuid)', 'left join public.tower_aptitude a on a.tower_id = t.id left join public.assembly_records r', 'left join (select z.tower_id, count(*) n from public.inventory_reservations z join public.volume_labels l on l.id = z.volume_label_id where z.project_id = p_project and z.released_at is null and l.packaging_volume_id is not null and l.state in (''shipped'',''delivered'',''consumed'') group by 1) ou on ou.tower_id = t.id left join public.tower_aptitude a on a.tower_id = t.id left join public.assembly_records r');
+select private.patch('public.line_status(uuid)', '(select planned_on from public.tower_plans q where q.tower_id = t.id) plan,', '(select planned_on from public.tower_plans q where q.tower_id = t.id) plan, coalesce(ou.n, 0) gone,');
+select private.patch('public.line_status(uuid)', '''plan'', plan)', '''plan'', plan, ''out'', gone)');
+
+-- ================================================================ histórico para o 4D: entradas, destinações e saídas por dia, para refazer a conta em qualquer data
+create function public.aptitude_history(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with n as (select z.*, tt.code type, lo.code lot from private.tower_needs(p_project) z join public.tower_revisions tr on tr.tower_id = z.tower_id join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.tower_types tt on tt.id = tr.tower_type_id join public.towers t on t.id = z.tower_id join public.lots lo on lo.id = t.lot_id),
+  v as (select z.volume_id, row_number() over (order by z.volume_id)::integer - 1 i, o.stage, pv.measure_m from (select distinct volume_id from n) z join public.packaging_volumes pv on pv.id = z.volume_id join public.config_options o on o.id = pv.category_id),
+  w as (select tower_id, type, row_number() over (order by lot, min(ord))::integer - 1 i, jsonb_agg(jsonb_build_array(v.i, needed) order by v.i) needs from n join v using (volume_id) group by tower_id, type, lot),
+  l as (select l.id, v.i vol, rc.received_on d, l.state from public.volume_labels l join v on v.volume_id = l.packaging_volume_id join public.inventory_receipts rc on rc.id = l.receipt_id
+         where l.project_id = p_project and l.divergence is null and l.inner_check <> 'divergent' and (l.tower_id is null or exists (select 1 from public.inventory_reservations z where z.volume_label_id = l.id and z.released_at is null))
+           and not (l.state = 'written_off' and exists (select 1 from public.inventory_movements m where m.volume_label_id = l.id and m.reason like 'Lançamento cancelado:%'))),
+  s as (select i.volume_label_id, i.tower_id, i.state, (h.shipped_at at time zone 'America/Sao_Paulo')::date d, h.id from public.shipment_items i join public.shipments h on h.id = i.shipment_id where i.project_id = p_project and h.shipped_at is not null and i.state in ('active','returned')),
+  r as (select l.vol, w.i tower, greatest(l.d, least((z.reserved_at at time zone 'America/Sao_Paulo')::date, (select min(s.d) from s where s.volume_label_id = l.id and s.tower_id = z.tower_id))) a, (z.released_at at time zone 'America/Sao_Paulo')::date b from public.inventory_reservations z join l on l.id = z.volume_label_id join w on w.tower_id = z.tower_id where z.project_id = p_project),
+  e as (select d, vol, null::integer tower, 1 q from l
+        union all select a, vol, null, -1 from r union all select a, vol, tower, 1 from r union all select greatest(a, b), vol, null, 1 from r where b is not null union all select greatest(a, b), vol, tower, -1 from r where b is not null
+        union all select s.d, l.vol, null, -1 from s join l on l.id = s.volume_label_id where s.tower_id is null
+        union all select (min(m.occurred_at) at time zone 'America/Sao_Paulo')::date, l.vol, null, 1 from s join l on l.id = s.volume_label_id join public.inventory_movements m on m.volume_label_id = l.id and m.kind = 'return' where s.tower_id is null and s.state = 'returned' group by s.id, l.id, l.vol
+        union all select (max(m.occurred_at) at time zone 'America/Sao_Paulo')::date, l.vol, null, -1 from l join public.inventory_movements m on m.volume_label_id = l.id and m.kind = 'adjustment' and m.reason like 'Baixa:%' where l.state = 'written_off' group by l.id, l.vol),
+  g as (select d, vol, tower, sum(q) q from e group by 1, 2, 3 having sum(q) <> 0),
+  b as (select upper(q.info->>'type') t, upper(q.info->>'position') p, rc.received_on d, sum(q.quantity) q from public.volume_labels q join public.inventory_receipts rc on rc.id = q.receipt_id where q.project_id = p_project and q.kind = 'stub' and q.state <> 'written_off' and q.divergence is null group by 1, 2, 3)
+  select case when private.can_view(p_project) then jsonb_build_object(
+    'volumes', coalesce((select jsonb_agg(jsonb_build_array(stage, measure_m) order by i) from v), '[]'), 'towers', coalesce((select jsonb_agg(jsonb_build_array(tower_id, type, needs) order by i) from w), '[]'),
+    'events', coalesce((select jsonb_agg(jsonb_build_array(d, vol, tower, q) order by d) from g), '[]'),
+    'pins', coalesce((select jsonb_agg(jsonb_build_array(x.tower_type, x.stubs_per_tower, x.per_stub, coalesce((select jsonb_agg(jsonb_build_array(b.d, b.q) order by b.d) from b where b.t = x.tower_type and b.p = x.position), '[]'))) from public.stub_items x join public.tower_types tt on tt.project_id = x.project_id and tt.code = x.tower_type and tt.family = 'guyed' where x.project_id = p_project), '[]')) end $$;
+
+-- ================================================================ cópias de segurança baixadas pelo sistema
+create table public.backup_logs (id uuid primary key default gen_random_uuid(), project_id uuid not null references public.projects(id), rows integer not null, created_by uuid references public.users_profiles(id), created_at timestamptz not null default now());
+alter table public.backup_logs enable row level security;
+revoke all on public.backup_logs from public, anon, authenticated; grant select on public.backup_logs to authenticated;
+create policy project_read on public.backup_logs for select to authenticated using (private.can_view(project_id));
+create function public.log_backup(p_project uuid, p_rows integer) returns void language plpgsql security definer set search_path = '' as $$
+begin perform private.require(p_project, 'project.manage'); insert into public.backup_logs (project_id, rows, created_by) values (p_project, greatest(0, p_rows), auth.uid()); end $$;
+
+-- ================================================================ privilégios
+revoke all on function private.patch(regprocedure, text, text) from public, anon, authenticated;
+drop function private.patch(regprocedure, text, text);
+revoke all on function public.save_catalog(uuid, jsonb), public.catalog(uuid), public.register_exit(jsonb), public.cancel_shipment(uuid, text), public.stock_summary(uuid, jsonb), public.aptitude_history(uuid), public.log_backup(uuid, integer) from public, anon;
+grant execute on function public.save_catalog(uuid, jsonb), public.catalog(uuid), public.register_exit(jsonb), public.cancel_shipment(uuid, text), public.stock_summary(uuid, jsonb), public.aptitude_history(uuid), public.log_backup(uuid, integer) to authenticated;
+-- LT Control · Disponibilidade de fundação separada da montagem. O pino passa a ser calculado pelos mastros da engenharia e controlado em saldo próprio.
+-- Nada é apagado: recebimentos, saídas, posições de stub e apontamentos anteriores continuam gravados.
+
+create function private.patch(p_fn regprocedure, p_from text, p_to text) returns void language plpgsql set search_path = '' as $$
+declare d text := pg_get_functiondef(p_fn);
+begin
+  if position(p_from in d) = 0 then raise exception 'Trecho não encontrado em %: %', p_fn, left(p_from, 80); end if;
+  execute replace(d, p_from, p_to);
+end $$;
+
+-- ================================================================ engenharia: mastros e pinos por torre
+-- O modelo do pino passa a ser um dado do tipo de torre. As quantidades digitadas no cadastro antigo não são aproveitadas: quem define é o número de mastros.
+update public.tower_types t set composition_params = t.composition_params || jsonb_build_object('pin', s.pin)
+  from (select project_id, tower_type, min(position) pin from public.stub_items where position ~ '^PINO' group by 1, 2 having count(*) = 1) s where s.project_id = t.project_id and s.tower_type = upper(t.code) and t.family = 'guyed';
+
+/*
+  O que cada torre da lista vigente precisa para a fundação, só com o que está cadastrado:
+  mastros: colunas de mastro da lista; sem elas, a quantidade informada no tipo. Pinos: mastros x pinos por mastro (1, salvo cadastro diferente).
+  Faltando um dado, a torre não é calculada e "issue" diz o que cadastrar.
+*/
+create function private.civil_base(p_project uuid) returns table (tower_id uuid, ord integer, type_id uuid, code text, guyed boolean, masts integer, per_mast integer, pin text, pins integer, issue text) language sql stable security definer set search_path = '' as $$
+  with t as (
+    select tr.tower_id, row_number() over (order by lo.code, tr.line_order)::integer ord, tt.id type_id, upper(tt.code) code, coalesce(tt.family = 'guyed', false) guyed, tt.composition_params cp, (coalesce(tr.mast_e_m,0) > 0)::integer + (coalesce(tr.mast_f_m,0) > 0)::integer filled
+      from public.tower_revisions tr join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.towers w on w.id = tr.tower_id join public.lots lo on lo.id = w.lot_id left join public.tower_types tt on tt.id = tr.tower_type_id
+     where tr.project_id = p_project and tr.change_kind <> 'removed'),
+  m as (select t.*, greatest(max(filled) over (partition by type_id), coalesce((cp->>'masts')::integer, 0)) want from t),
+  k as (select distinct upper(btrim(cp->>'pin')) pin from t where coalesce(cp->>'pin','') <> '' union select distinct upper(btrim(info->>'position')) from public.volume_labels where project_id = p_project and kind = 'stub' and state <> 'written_off' and upper(info->>'position') ~ '^PINO'),
+  n as (select m.*, case when filled = want or (filled = 0 and cp ? 'masts') then nullif(want, 0) end masts, coalesce((cp->>'pins_per_mast')::integer, 1) per,
+          coalesce(nullif(upper(btrim(cp->>'pin')),''), case (select count(*) from k) when 0 then 'PINO' when 1 then (select min(k.pin) from k) end) model from m)
+  select tower_id, ord, type_id, code, guyed, case when guyed then masts end, case when guyed then per end, case when guyed then model end, case when guyed then masts * per end,
+         case when type_id is null then 'Tipo de torre não informado na lista de construção.'
+              when guyed and want = 0 then 'Informe quantos mastros tem o tipo ' || code || '.'
+              when guyed and masts is null then 'Mastro sem altura na lista de construção.'
+              when guyed and model is null then 'Informe o modelo do pino do tipo ' || code || '.'
+              when not guyed and not exists (select 1 from public.stub_items s where s.project_id = p_project and s.tower_type = n.code and s.position !~ '^PINO') then 'Cadastre as posições de stub do tipo ' || code || '.' end from n $$;
+
+create table public.tower_civil (
+  tower_id   uuid primary key,
+  project_id uuid not null,
+  apt        boolean not null,
+  needed     integer not null, allocated integer not null, shipped integer not null,
+  masts      integer, pins integer,
+  items      jsonb not null,               -- por item: [nome, 'pin' ou 'stub', necessário, disponível, expedido, impede]
+  issue      text,                         -- pendência cadastral que impede o cálculo
+  updated_at timestamptz not null default now(),
+  foreign key (project_id, tower_id) references public.towers(project_id, id)
+);
+create index on public.tower_civil (project_id);
+alter table public.tower_civil enable row level security;
+revoke all on public.tower_civil from anon, authenticated;
+grant select on public.tower_civil to authenticated;
+create policy project_read on public.tower_civil for select to authenticated using (private.can_view(project_id));
+
+-- ================================================================ motor: montagem e fundação na mesma passada, com um único saldo de pinos
+/*
+  Montagem: torres na ordem da linha, primeiro as que já têm todo o material destinado. A que fecha leva os volumes e os pinos dela.
+  Fundação: os pinos restantes e os stubs vão para as demais, na mesma ordem. Torre apta para montagem já tem os pinos, então nunca aparece sem eles na fundação.
+  Pino é saldo do projeto, por modelo: não precisa ter sido recebido para um tipo de torre. Pino e stub que saíram do Hub continuam atendendo torres, como expedidos.
+  O apontamento de execução da obra não interfere em nada aqui.
+*/
+create or replace function private.refresh_aptitude(p_project uuid) returns void language plpgsql security definer set search_path = '' as $$
+declare free integer[]; cfree integer[]; r record; v_alloc integer[]; v_block boolean[]; ok boolean; k integer; n integer := 0; q integer; pb boolean;
+begin
+  perform pg_advisory_xact_lock(hashtext('aptitude' || p_project::text));
+  create temp table _b on commit drop as select * from private.civil_base(p_project);
+  create temp table _n on commit drop as select * from private.tower_needs(p_project);
+  create temp table _v on commit drop as select z.volume_id, row_number() over (order by z.volume_id)::integer i, o.stage, pv.measure_m, 0 free
+    from (select distinct volume_id from pg_temp._n) z join public.packaging_volumes pv on pv.id = z.volume_id join public.config_options o on o.id = pv.category_id;
+  update pg_temp._v v set free = f.n from (select l.packaging_volume_id id, count(*) n from public.volume_labels l where l.project_id = p_project and l.packaging_volume_id is not null and l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null
+       and not exists (select 1 from public.inventory_reservations s where s.volume_label_id = l.id and s.released_at is null) group by 1) f where f.id = v.volume_id;
+  select coalesce(array_agg(v.free order by v.i), '{}') into free from pg_temp._v v;
+
+  -- Itens de fundação e saldo: "got" é o recebido sem torre definida; "gone", a parte dele que já saiu do Hub.
+  create temp table _c on commit drop as select c.*, row_number() over (order by c.kind, c.type, c.sort, c.label)::integer i, 0 got, 0 gone from (
+    select distinct 'pin' kind, '' type, b.pin label, 0 sort, 0 per from pg_temp._b b where b.pins > 0 and b.pin is not null
+    union all select 'stub', s.tower_type, s.position, s.sort_order, s.per_stub * s.stubs_per_tower from public.stub_items s where s.project_id = p_project and s.position !~ '^PINO') c;
+  create temp table _l on commit drop as
+  select c.i, x.tower_id, sum(l.quantity)::integer q, coalesce(sum(l.quantity) filter (where l.state in ('shipped','delivered','consumed')), 0)::integer out
+    from public.volume_labels l join pg_temp._c c on c.label = upper(btrim(l.info->>'position')) and (c.kind = 'pin' or c.type = upper(btrim(l.info->>'type')))
+    left join public.shipment_items x on x.volume_label_id = l.id and x.state = 'active'
+   where l.project_id = p_project and l.kind = 'stub' and l.state <> 'written_off' and l.divergence is null group by 1, 2;
+  update pg_temp._c c set got = l.q, gone = l.out from pg_temp._l l where l.i = c.i and l.tower_id is null;
+  select coalesce(array_agg(c.got order by c.i), '{}') into cfree from pg_temp._c c;
+  create temp table _x on commit drop as
+  select b.tower_id, c.i, z.need, least(z.need, coalesce(l.q, 0)) held, least(z.need, coalesce(l.out, 0)) out, 0 give, 0 seq
+    from pg_temp._b b join pg_temp._c c on (c.kind = 'pin' and b.guyed and c.label = b.pin) or (c.kind = 'stub' and c.type = b.code) cross join lateral (select case when c.kind = 'pin' then b.pins else c.per end need) z
+    left join pg_temp._l l on l.i = c.i and l.tower_id = b.tower_id where z.need > 0;
+  create index on pg_temp._x (tower_id); analyze pg_temp._b; analyze pg_temp._n; analyze pg_temp._v; analyze pg_temp._x;
+
+  create temp table _o (seq integer, tower_id uuid, apt boolean, idx integer[], miss integer[], alloc integer[], block boolean[]) on commit drop;
+  for r in
+    with x as (select n.tower_id, v.i, (n.needed - n.received)::integer m from pg_temp._n n join pg_temp._v v using (volume_id)),
+    t as (select x.tower_id, sum(x.m) m, coalesce(array_agg(x.i order by x.i) filter (where x.m > 0), '{}') idx, coalesce(array_agg(x.m order by x.i) filter (where x.m > 0), '{}') miss from x group by 1)
+    select t.*, b.guyed and (b.issue is not null) unknown, p.i pin, coalesce(p.need - p.held, 0) pm from t join pg_temp._b b using (tower_id)
+      left join lateral (select x.* from pg_temp._x x join pg_temp._c c on c.i = x.i and c.kind = 'pin' where x.tower_id = t.tower_id) p on true order by (t.m = 0) desc, b.ord
+  loop
+    ok := not r.unknown; v_block := '{}'; v_alloc := '{}'; n := n + 1; pb := r.pin is not null and cfree[r.pin] < r.pm; ok := ok and not pb;
+    for k in 1 .. cardinality(r.idx) loop v_block[k] := free[r.idx[k]] < r.miss[k]; ok := ok and not v_block[k]; v_alloc[k] := 0; end loop;
+    if ok then
+      for k in 1 .. cardinality(r.idx) loop free[r.idx[k]] := free[r.idx[k]] - r.miss[k]; end loop; v_alloc := r.miss;
+      if r.pm > 0 then cfree[r.pin] := cfree[r.pin] - r.pm; update pg_temp._x set give = r.pm, seq = n where tower_id = r.tower_id and i = r.pin; end if;
+    end if;
+    insert into pg_temp._o values (n, r.tower_id, ok, r.idx, r.miss, v_alloc, v_block);
+  end loop;
+  -- Fundação: a torre que fecha leva tudo; o que sobra é dividido entre as pendentes, na ordem da linha.
+  for r in select 1 pass, x.tower_id, array_agg(x.i order by x.i) idx, array_agg(x.need - x.held - x.give order by x.i) miss from pg_temp._x x join pg_temp._b b using (tower_id) left join pg_temp._o o using (tower_id)
+            group by x.tower_id, b.ord, o.apt order by coalesce(o.apt, false) desc, sum(x.need - x.held - x.give) = 0 desc, b.ord loop
+    ok := true; for k in 1 .. cardinality(r.idx) loop ok := ok and cfree[r.idx[k]] >= r.miss[k]; end loop; continue when not ok;
+    for k in 1 .. cardinality(r.idx) loop if r.miss[k] > 0 then n := n + 1; cfree[r.idx[k]] := cfree[r.idx[k]] - r.miss[k]; update pg_temp._x set give = give + r.miss[k], seq = n where tower_id = r.tower_id and i = r.idx[k]; end if; end loop;
+  end loop;
+  for r in select x.tower_id, x.i, x.need - x.held - x.give miss from pg_temp._x x join pg_temp._b b using (tower_id) where x.need > x.held + x.give order by b.ord, x.i loop
+    q := least(greatest(cfree[r.i], 0), r.miss); if q > 0 then n := n + 1; cfree[r.i] := cfree[r.i] - q; update pg_temp._x set give = give + q, seq = n where tower_id = r.tower_id and i = r.i; end if;
+  end loop;
+  -- Montagem, segunda volta: o saldo de volumes que sobrou vai para as pendentes.
+  for r in select * from pg_temp._o where not apt order by seq loop
+    v_alloc := r.alloc; n := n + 1;
+    for k in 1 .. cardinality(r.idx) loop q := least(greatest(free[r.idx[k]], 0), r.miss[k]); v_alloc[k] := q; free[r.idx[k]] := free[r.idx[k]] - q; end loop;
+    update pg_temp._o set alloc = v_alloc, seq = n where tower_id = r.tower_id;
+  end loop;
+
+  insert into public.tower_civil as z (tower_id, project_id, apt, needed, allocated, shipped, masts, pins, items, issue)
+  with s as (select x.*, c.label, c.kind, c.gone, coalesce(sum(x.give) over (partition by x.i order by x.seq, x.tower_id rows between unbounded preceding and 1 preceding), 0) prior from pg_temp._x x join pg_temp._c c using (i)),
+  u as (select s.*, s.held + s.give have, s.out + greatest(0, least(s.give, s.gone - s.prior)) sent from s),
+  g as (select tower_id, sum(need)::integer need, sum(have)::integer have, sum(sent)::integer sent, jsonb_agg(jsonb_build_array(label, kind, need, have, sent, have < need) order by i) items from u group by 1)
+  select b.tower_id, p_project, b.issue is null and coalesce(g.need > 0 and g.have = g.need, false), coalesce(g.need, 0), coalesce(g.have, 0), coalesce(g.sent, 0), b.masts, b.pins, coalesce(g.items, '[]'), b.issue from pg_temp._b b left join g using (tower_id)
+  on conflict (tower_id) do update set apt = excluded.apt, needed = excluded.needed, allocated = excluded.allocated, shipped = excluded.shipped, masts = excluded.masts, pins = excluded.pins, items = excluded.items, issue = excluded.issue, updated_at = now()
+   where (z.apt, z.needed, z.allocated, z.shipped, z.masts, z.pins, z.items, z.issue) is distinct from (excluded.apt, excluded.needed, excluded.allocated, excluded.shipped, excluded.masts, excluded.pins, excluded.items, excluded.issue);
+  delete from public.tower_civil where project_id = p_project and tower_id not in (select b.tower_id from pg_temp._b b);
+
+  analyze pg_temp._o;
+  insert into public.tower_aptitude as z (tower_id, project_id, seq, apt, needed, allocated, kits, lack, alloc, first_on, ready_on)
+  with a as (select o.tower_id, o.seq, u.i, u.miss, u.alloc, u.block from pg_temp._o o cross join lateral unnest(o.idx, o.miss, o.alloc, o.block) u(i, miss, alloc, block)),
+  -- Data de cada volume alocado: o saldo é consumido do recebimento mais antigo para o mais novo, na ordem do cálculo.
+  c as (select a.tower_id, a.i, sum(a.alloc) over (partition by a.i order by a.seq) hi, a.alloc from a where a.alloc > 0),
+  u as (select v.i, rc.received_on, row_number() over (partition by v.i order by rc.received_on, l.label_code) rn from public.volume_labels l join pg_temp._v v on v.volume_id = l.packaging_volume_id join public.inventory_receipts rc on rc.id = l.receipt_id
+         where l.project_id = p_project and l.state in ('received','stored') and l.divergence is null and l.inner_check <> 'divergent' and l.tower_id is null and not exists (select 1 from public.inventory_reservations s where s.volume_label_id = l.id and s.released_at is null)),
+  d as (select c.tower_id, min(f.received_on) first_on, max(g.received_on) last_on from c join u f on f.i = c.i and f.rn = c.hi - c.alloc + 1 join u g on g.i = c.i and g.rn = c.hi group by 1
+        union all select s.tower_id, min(rc.received_on), max(rc.received_on) from public.inventory_reservations s join public.volume_labels l on l.id = s.volume_label_id and l.packaging_volume_id is not null and l.divergence is null join public.inventory_receipts rc on rc.id = l.receipt_id where s.project_id = p_project and s.released_at is null group by 1),
+  dd as (select tower_id, min(first_on) first_on, max(last_on) last_on from d group by 1),
+  -- Todos os volumes da torre, com o que já estava destinado e o que o cálculo alocou. O pino entra como item próprio.
+  f as (select n.tower_id, n.volume_id, v.i, v.stage, v.measure_m, n.needed::integer need, n.received::integer got, coalesce(a.alloc,0) alloc, coalesce(a.block,false) block from pg_temp._n n join pg_temp._v v using (volume_id) left join a on a.tower_id = n.tower_id and a.i = v.i
+        union all select x.tower_id, null, 0, 'pin', null, x.need, x.held, x.give, x.need > x.held + x.give from pg_temp._x x join pg_temp._c p on p.i = x.i and p.kind = 'pin' join pg_temp._o o on o.tower_id = x.tower_id),
+  g as (select tower_id, stage, measure_m, max(need) need, sum(need - got - alloc) miss, bool_or(block) block from f group by 1, 2, 3)
+  select o.tower_id, p_project, o.seq, o.apt, h.need, h.have, k.kits, k.lack, h.alloc, dd.first_on, case when o.apt then dd.last_on end
+    from pg_temp._o o join (select tower_id, jsonb_agg(jsonb_build_array(stage, measure_m, need) order by stage, measure_m) kits, coalesce(jsonb_agg(jsonb_build_array(stage, measure_m, miss, block) order by array_position(array['base','pin','extension','mast','leg'], stage), measure_m) filter (where miss > 0), '[]') lack from g group by 1) k using (tower_id)
+    join (select tower_id, sum(need) need, sum(got + alloc) have, jsonb_agg(jsonb_build_array(volume_id, need, got, alloc, block) order by i) filter (where volume_id is not null) alloc from f group by 1) h using (tower_id)
+    left join dd using (tower_id)
+  on conflict (tower_id) do update set seq = excluded.seq, apt = excluded.apt, needed = excluded.needed, allocated = excluded.allocated, kits = excluded.kits, lack = excluded.lack, alloc = excluded.alloc, first_on = excluded.first_on, ready_on = excluded.ready_on, updated_at = now()
+   where (z.seq, z.apt, z.needed, z.allocated, z.kits, z.lack, z.alloc, z.first_on, z.ready_on) is distinct from (excluded.seq, excluded.apt, excluded.needed, excluded.allocated, excluded.kits, excluded.lack, excluded.alloc, excluded.first_on, excluded.ready_on);
+  delete from public.tower_aptitude where project_id = p_project and tower_id not in (select o.tower_id from pg_temp._o o);
+  drop table pg_temp._b; drop table pg_temp._n; drop table pg_temp._v; drop table pg_temp._c; drop table pg_temp._l; drop table pg_temp._x; drop table pg_temp._o;
+end $$;
+
+-- Execução da obra não entra mais na conta: o apontamento deixa de disparar o cálculo.
+drop trigger aptitude_insert on public.assembly_records; drop trigger aptitude_update on public.assembly_records; drop trigger aptitude_delete on public.assembly_records;
+create trigger aptitude_insert after insert on public.tower_types referencing new table as changed for each statement execute function private.mark_aptitude();
+create trigger aptitude_update after update on public.tower_types referencing new table as changed for each statement execute function private.mark_aptitude();
+create trigger aptitude_insert after insert on public.tower_revisions referencing new table as changed for each statement execute function private.mark_aptitude();
+create trigger aptitude_insert after insert on public.shipment_items referencing new table as changed for each statement execute function private.mark_aptitude();
+create trigger aptitude_update after update on public.shipment_items referencing new table as changed for each statement execute function private.mark_aptitude();
+
+-- Estrutura de um mastro: a coluna do segundo mastro vazia não é pendência.
+do $x$ begin perform private.patch('private.recalc(uuid)', '(tt.family = ''guyed'') = (f.field like ''mast%''))', '(tt.family = ''guyed'') = (f.field like ''mast%''))
+     and not (f.field = ''mast_f_m'' and tr.mast_f_m is null and not exists (select 1 from public.tower_revisions z where z.revision_id = tr.revision_id and z.tower_type_id = tr.tower_type_id and z.mast_f_m > 0) and (tr.mast_e_m > 0 or tt.composition_params->>''masts'' = ''1''))'); end $x$;
+
+-- "P/ MASTRO" é um conjunto por mastro. Só vale 1 quando a engenharia diz que o tipo tem um mastro; regra já aprovada não muda sozinha.
+do $x$ begin perform private.patch('private.suggest_rules(uuid)', '~ ''P/ ?MASTRO'' then 2 else 1 end', '~ ''P/ ?MASTRO'' then coalesce((select max(b.masts) from private.civil_base(p_project) b where b.type_id = cfg.type_id), 2) else 1 end'); end $x$;
+
+create function public.set_tower_foundation(p_project uuid, p_type text, p_guyed boolean, p_masts integer, p_per_mast integer, p_pin text) returns void language plpgsql security definer set search_path = '' as $$
+declare t record;
+begin
+  perform private.require(p_project, 'material.manage');
+  select id, family into t from public.tower_types where project_id = p_project and upper(code) = upper(btrim(p_type)) for update;
+  if t.id is null then raise exception 'Tipo de torre não encontrado.' using errcode = 'P0001'; end if;
+  if p_guyed and (coalesce(p_masts,0) not between 1 and 2 or coalesce(p_per_mast,0) not between 1 and 20) then raise exception 'Informe 1 ou 2 mastros e a quantidade de pinos de cada mastro.' using errcode = 'P0001'; end if;
+  if p_guyed <> (t.family = 'guyed') then perform private.require(p_project, 'engineering.approve'); end if;
+  update public.tower_types set family = case when p_guyed then 'guyed' when family = 'guyed' then 'self_supporting' else family end,
+         composition_params = case when p_guyed then composition_params - 'pin' || jsonb_build_object('masts', p_masts, 'pins_per_mast', p_per_mast) || case when coalesce(btrim(p_pin),'') = '' then '{}'::jsonb else jsonb_build_object('pin', upper(btrim(p_pin))) end else composition_params - 'masts' - 'pins_per_mast' - 'pin' end where id = t.id;
+  perform private.suggest_rules(p_project); perform private.recalc(p_project);
+end $$;
+
+-- Posições de stub. Linha de pino (planilha de detalhamento) vira modelo e quantidade por mastro do tipo, e só se fechar com os mastros da lista.
+create or replace function public.save_stub_items(p_project uuid, p_items jsonb) returns integer language plpgsql security definer set search_path = '' as $$
+declare n integer; w record; v_masts integer; q integer;
+begin
+  perform private.require(p_project, 'material.manage');
+  if exists (select 1 from jsonb_array_elements(p_items) x where coalesce((x->>'per_stub')::integer,0) < 1 or coalesce((x->>'stubs_per_tower')::integer,0) < 1) then raise exception 'Informe a quantidade por stub e por torre em cada posição.' using errcode = 'P0001'; end if;
+  if exists (select 1 from jsonb_array_elements(p_items) x where (x->>'per_stub')::integer > 60 or (x->>'stubs_per_tower')::integer > 20) then raise exception 'Informe quantas peças vão em um stub, e não o total do projeto.' using errcode = 'P0001'; end if;
+  for w in select upper(btrim(z->>'type')) type, upper(btrim(z->>'position')) pin, (z->>'per_stub')::integer * (z->>'stubs_per_tower')::integer per from jsonb_array_elements(p_items) z where upper(btrim(z->>'position')) ~ '^PINO' loop
+    select max(b.masts) into v_masts from private.civil_base(p_project) b where b.code = w.type;
+    q := case when v_masts > 0 and w.per % v_masts = 0 then w.per / v_masts end;
+    if v_masts > 0 and q is null then raise exception 'O tipo % tem % mastros na lista, e % pinos por torre não fecham com isso.', w.type, v_masts, w.per using errcode = 'P0001'; end if;
+    update public.tower_types set composition_params = composition_params || jsonb_build_object('pin', w.pin) || case when q is null then '{}'::jsonb else jsonb_build_object('pins_per_mast', q) end where project_id = p_project and upper(code) = w.type;
+  end loop;
+  delete from public.stub_items where project_id = p_project and tower_type in (select distinct upper(btrim(x->>'type')) from jsonb_array_elements(p_items) x);
+  insert into public.stub_items (project_id, tower_type, position, main, per_stub, stubs_per_tower, site, sort_order)
+  select p_project, upper(btrim(x->>'type')), upper(btrim(x->>'position')), coalesce((x->>'main')::boolean, false), (x->>'per_stub')::integer, (x->>'stubs_per_tower')::integer, coalesce(btrim(x->>'site'),''), i::integer from jsonb_array_elements(p_items) with ordinality z(x, i) where upper(btrim(x->>'position')) !~ '^PINO';
+  get diagnostics n = row_count; insert into private.aptitude_queue (project_id) values (p_project) on conflict do nothing; return n;
+end $$;
+
+-- ================================================================ consultas
+-- Situação da linha: disponibilidade para montagem e para fundação, lado a lado e independentes.
+create or replace function public.line_status(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with t as (
+    select t.id, coalesce(a.apt, false) apt, a.needed, a.allocated, a.kits, a.lack, a.first_on, a.ready_on, greatest(a.updated_at, c.updated_at) updated_at, upper(tt.code) type, (select planned_on from public.tower_plans q where q.tower_id = t.id) plan, coalesce(ou.n, 0) gone, tt.family = 'guyed' and c.issue is not null blind,
+           case when c.tower_id is not null then jsonb_build_object('apt', c.apt, 'need', c.needed, 'have', c.allocated, 'out', c.shipped, 'masts', c.masts, 'pins', c.pins, 'items', c.items, 'issue', c.issue) end civil
+      from public.tower_revisions tr join public.engineering_revisions e on e.id = tr.revision_id and e.status = 'effective' join public.towers t on t.id = tr.tower_id join public.tower_types tt on tt.id = tr.tower_type_id
+      left join (select z.tower_id, count(*) n from public.inventory_reservations z join public.volume_labels l on l.id = z.volume_label_id where z.project_id = p_project and z.released_at is null and l.packaging_volume_id is not null and l.state in ('shipped','delivered','consumed') group by 1) ou on ou.tower_id = t.id
+      left join public.tower_aptitude a on a.tower_id = t.id left join public.tower_civil c on c.tower_id = t.id
+     where tr.project_id = p_project and tr.change_kind <> 'removed'),
+  g as (select t.type, x->>0 volume_id, sum((x->>1)::integer - (x->>2)::integer - (x->>3)::integer) missing, count(*) filter (where (x->>1)::integer > (x->>2)::integer + (x->>3)::integer) towers, count(*) filter (where (x->>4)::boolean) blocks
+          from t join public.tower_aptitude a on a.tower_id = t.id cross join lateral jsonb_array_elements(a.alloc) x where not t.apt group by 1, 2
+        union all select t.type, null, sum((x->>2)::integer), count(*), count(*) filter (where (x->>3)::boolean) from t cross join lateral jsonb_array_elements(t.lack) x where x->>0 = 'pin' and not t.apt group by 1)
+  select case when private.can_view(p_project) then jsonb_build_object(
+    'towers', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'apt', apt, 'need', case when blind then 0 else coalesce(needed,0) end, 'have', case when blind then 0 else coalesce(allocated,0) end, 'kits', coalesce(kits,'[]'), 'lack', coalesce(lack,'[]'), 'first_on', first_on, 'ready_on', ready_on, 'plan', plan, 'out', gone, 'civil', civil)) from t), '[]'),
+    'gaps', coalesce((select jsonb_agg(jsonb_build_object('type', g.type, 'volume_id', g.volume_id, 'label', coalesce(v.label, 'Pino'), 'missing', g.missing, 'towers', g.towers, 'blocks', g.blocks, 'weight', v.weight_kg) order by g.blocks desc, g.missing desc) from g left join public.packaging_volumes v on v.id = g.volume_id::uuid where g.missing > 0), '[]'),
+    'updated_at', (select max(updated_at) from t),
+    'types', coalesce((select jsonb_agg(jsonb_build_object('type', tt.code, 'guyed', tt.family = 'guyed', 'mast', tt.composition_params ? 'mast_base_m', 'shape', tt.composition_params->'shape',
+        'matrix', (select case when bool_or(r.status = 'effective') then 'effective' when bool_or(r.status = 'review') then 'review' end from public.packaging_matrix_revisions r join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id),
+        'rules', (select count(*) from public.composition_rules where tower_type_id = tt.id), 'waiting', (select count(*) from public.composition_rules where tower_type_id = tt.id and approved_at is null),
+        'pending', (select count(*) from public.pending_entries p where p.project_id = p_project and p.type = tt.code),
+        'received', (select count(*) from public.volume_labels l join public.packaging_volumes pv on pv.id = l.packaging_volume_id join public.packaging_matrix_revisions r on r.id = pv.matrix_revision_id join public.packaging_matrices m on m.id = r.matrix_id where m.tower_type_id = tt.id and l.state <> 'written_off'))) from public.tower_types tt where tt.project_id = p_project and upper(tt.code) in (select t.type from t)), '[]')) end $$;
+
+-- Controle de stubs e pinos: previsto, necessário, recebido, expedido, saldo e falta. As torres vêm de line_status, uma a uma.
+create or replace function public.stubs_overview(p_project uuid) returns jsonb language sql stable security definer set search_path = '' as $$
+  with b as (select * from private.civil_base(p_project)),
+  l as (select upper(btrim(info->>'type')) code, upper(btrim(info->>'position')) pos, sum(quantity) got, coalesce(sum(quantity) filter (where state in ('shipped','delivered','consumed')),0) sent, coalesce(sum(quantity) filter (where divergence is not null),0) bad from public.volume_labels where project_id = p_project and kind = 'stub' and state <> 'written_off' group by 1, 2),
+  t as (select code, count(*) towers, bool_or(guyed) guyed, max(masts) masts, max(per_mast) per_mast, max(pin) pin, coalesce(sum(pins),0) pins, max(issue) issue from b group by 1),
+  s as (select x.*, coalesce(t.towers,0) towers, coalesce(l.got,0) got, coalesce(l.sent,0) sent from public.stub_items x left join t on t.code = x.tower_type left join l on l.code = x.tower_type and l.pos = x.position where x.project_id = p_project and x.position !~ '^PINO'),
+  k as (select tower_type, max(towers * stubs_per_tower) needed, min(floor(got / per_stub)) stubs from s group by 1),
+  p as (select pin, sum(pins) needed from b where guyed and pin is not null group by 1)
+  select case when private.can_view(p_project) then jsonb_build_object(
+    'types', coalesce((select jsonb_agg(jsonb_build_object('type', t.code, 'towers', t.towers, 'guyed', t.guyed, 'masts', t.masts, 'per_mast', t.per_mast, 'pin', t.pin, 'listed', exists (select 1 from public.tower_revisions z join public.engineering_revisions e on e.id = z.revision_id and e.status = 'effective' join public.tower_types y on y.id = z.tower_type_id where z.project_id = p_project and upper(y.code) = t.code and z.mast_e_m > 0),
+        'pins_needed', t.pins, 'pins_received', coalesce((select sum(l.got) from l where l.code = t.code and l.pos = t.pin),0), 'stubs_needed', k.needed, 'stubs_received', k.stubs, 'issue', t.issue) order by t.towers desc, t.code) from t left join k on k.tower_type = t.code), '[]'),
+    'positions', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'type', tower_type, 'position', position, 'main', main, 'per_stub', per_stub, 'stubs_per_tower', stubs_per_tower, 'site', site, 'towers', towers, 'needed', towers * stubs_per_tower * per_stub, 'received', got, 'shipped', sent, 'mountable', floor(got / per_stub)) order by tower_type, sort_order) from s), '[]'),
+    'pins', coalesce((select jsonb_agg(jsonb_build_object('pin', p.pin, 'needed', p.needed, 'received', coalesce(r.got,0), 'shipped', coalesce(r.sent,0)) order by p.pin) from p left join (select pos, sum(got) got, sum(sent) sent from l group by 1) r on r.pos = p.pin), '[]'),
+    'loose', coalesce((select jsonb_agg(jsonb_build_object('type', l.code, 'position', l.pos, 'received', l.got) order by l.code, l.pos) from l where not exists (select 1 from s where s.tower_type = l.code and s.position = l.pos) and not exists (select 1 from p where p.pin = l.pos)), '[]')) end $$;
+
+-- Linha do tempo 4D: a fundação e os pinos seguem os mesmos registros datados.
+do $$ declare d text := pg_get_functiondef('public.aptitude_history(uuid)'::regprocedure); a integer := position(E'  b as (select upper(q.info' in d); z integer := position(E'  select case when private.can_view' in d); y integer := position(E'    ''pins''' in d);
+begin
+  if a = 0 or z = 0 or y = 0 then raise exception 'O histórico não foi atualizado.'; end if;
+  d := left(d, a - 1) || $q$  cb as (select * from private.civil_base(p_project)),
+  c as (select x.*, row_number() over (order by x.kind, x.type, x.sort, x.label)::integer - 1 i from (select distinct 'pin' kind, '' type, pin label, 0 sort, 0 per from cb where pins > 0 and pin is not null
+        union all select 'stub', tower_type, position, sort_order, per_stub * stubs_per_tower from public.stub_items where project_id = p_project and position !~ '^PINO') x),
+  cl as (select q.id, c.i, q.quantity q, rc.received_on d, q.state from public.volume_labels q join c on c.label = upper(btrim(q.info->>'position')) and (c.kind = 'pin' or c.type = upper(btrim(q.info->>'type'))) join public.inventory_receipts rc on rc.id = q.receipt_id where q.project_id = p_project and q.kind = 'stub' and q.state <> 'written_off' and q.divergence is null),
+  ce as (select d, i, null::uuid tower_id, q, 0::numeric out from cl union all select s.d, cl.i, null, case when s.tower_id is null then 0 else -cl.q end, case when s.tower_id is null then cl.q else 0 end from s join cl on cl.id = s.volume_label_id where s.state = 'active'
+         union all select s.d, cl.i, s.tower_id, cl.q, cl.q from s join cl on cl.id = s.volume_label_id where s.state = 'active' and s.tower_id is not null)
+$q$ || substr(d, z, y - z) || $q$    'civil', jsonb_build_object('items', coalesce((select jsonb_agg(jsonb_build_array(label, kind) order by i) from c), '[]'),
+      'towers', coalesce((select jsonb_agg(jsonb_build_array(cb.tower_id, cb.issue is not null, coalesce((select jsonb_agg(jsonb_build_array(c.i, case when c.kind = 'pin' then cb.pins else c.per end) order by c.i) from c where (c.kind = 'pin' and cb.guyed and c.label = cb.pin and cb.pins > 0) or (c.kind = 'stub' and c.type = cb.code)), '[]')) order by cb.ord) from cb), '[]'),
+      'events', coalesce((select jsonb_agg(jsonb_build_array(d, i, tower_id, q, out) order by d) from (select d, i, tower_id, sum(q) q, sum(out) out from ce group by 1, 2, 3) z), '[]'))) end $function$;$q$;
+  execute d;
+end $$;
+
+-- ================================================================ lista de construção: leitura errada não vira engenharia, e pode ser refeita
+-- Tipo igual ao número da torre é coluna trocada. Refazer a mesma revisão guarda a leitura anterior como substituída.
+do $x$ begin perform private.patch('public.confirm_construction_list(uuid,uuid,jsonb,jsonb,jsonb,uuid)', '  if exists (select 1 from public.engineering_revisions where lot_id', '  if (select count(*) filter (where upper(x->>''type'') = upper(x->>''number'')) * 2 > count(*) from jsonb_array_elements(p_rows) x) then raise exception ''A coluna do tipo está igual à do número da torre. Confira as colunas.'' using errcode = ''P0001''; end if;
+  if coalesce((p_meta->>''again'')::boolean, false) then
+    update public.engineering_revisions set revision_code = revision_code || '' (leitura '' || sequence || '')'' where id = v_prev and document_code = btrim(coalesce(p_meta->>''document'','''')) and revision_code = btrim(p_meta->>''revision''); end if;
+  if exists (select 1 from public.engineering_revisions where lot_id'); end $x$;
+-- Lista com colunas de perna em que o tipo não tem perna nem extensão: é estaiada.
+do $x$ begin perform private.patch('public.confirm_construction_list(uuid,uuid,jsonb,jsonb,jsonb,uuid)', 'bool_or((x->>''mastE'') is not null and (x->>''legA'') is null) guyed', 'bool_or((x->>''mastE'') is not null and (x->>''legA'') is null) or (coalesce(p_meta->''columns'',''{}'') ? ''legA'' and bool_and((x->>''legA'') is null and (x->>''legB'') is null and (x->>''extension'') is null and (x->>''usefulHeight'') is not null)) guyed'); end $x$;
+
+-- ================================================================ lote com mais de um trecho
+-- Cada trecho é uma linha de "lots", com a própria lista de construção; estoque e saldo são do projeto. A numeração recomeça em cada trecho,
+-- então torre de mesmo número em trechos diferentes leva o código do trecho no nome.
+create index on public.towers (project_id, upper(number));
+create function private.tower_name(p_tower uuid) returns text language sql stable security definer set search_path = '' as $$
+  select t.number || case when exists (select 1 from public.towers o where o.project_id = t.project_id and upper(o.number) = upper(t.number) and o.lot_id <> t.lot_id) then ' (' || l.code || ')' else '' end
+    from public.towers t join public.lots l on l.id = t.lot_id where t.id = p_tower $$;
+revoke all on function private.tower_name(uuid) from public, anon, authenticated;
+do $$ declare f record; d text; begin
+  for f in select p.oid, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('assembly_report','label_sheet','movements_report','revision_changes','search_labels','set_tower_plans','shipments_overview','towers_overview') loop
+    d := pg_get_functiondef(f.oid); if d !~ '\mt\.number' then raise exception 'Número da torre não encontrado em %.', f.proname; end if;
+    d := regexp_replace(d, '\mt\.number', 'private.tower_name(t.id)', 'g');
+    if f.proname = 'towers_overview' then d := replace(d, '''lot'', lo.code', '''short'', t.number, ''lot'', lo.code'); end if;
+    execute d;
+  end loop;
+end $$;
+-- Pino pode entrar sem tipo de torre: o saldo é do projeto.
+do $x$ begin perform private.patch('public.register_entries(jsonb)', 'v_info->>''type'' is null or v_info->>''position'' is null', '(v_info->>''type'' is null and v_info->>''position'' !~* ''^ *PINO'') or v_info->>''position'' is null'); end $x$;
+
+drop function public.assembly_potential(uuid); -- cálculo antigo, sem uso desde o motor de aptidão
+drop function private.patch(regprocedure, text, text);
+revoke all on function private.civil_base(uuid) from public, anon, authenticated;
+revoke all on function public.set_tower_foundation(uuid, text, boolean, integer, integer, text), public.line_status(uuid), public.stubs_overview(uuid), public.aptitude_history(uuid), public.save_stub_items(uuid, jsonb) from public, anon;
+grant execute on function public.set_tower_foundation(uuid, text, boolean, integer, integer, text), public.line_status(uuid), public.stubs_overview(uuid), public.aptitude_history(uuid), public.save_stub_items(uuid, jsonb) to authenticated;
+do $$ declare p uuid; begin for p in select id from public.projects loop perform private.recalc(p); perform private.refresh_aptitude(p); end loop; end $$;
 commit;

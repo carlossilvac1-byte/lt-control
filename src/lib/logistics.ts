@@ -10,7 +10,11 @@ import type { Color } from './types';
 export type Entry = { id: string; kind: Kind | 'other'; received_on: string; invoice: string; number: number | null; romaneio: string; supplier: string | null; volume: string | null; description: string; type: string | null; group: string | null; info: Record<string, string>; code: string; quantity: number; unit: string; unit_weight: number | null; weight: number | null; shipped: number; balance: number; divergent: boolean };
 export type StockItem = { key: string; kind: Kind; description: string; type: string | null; category: string | null; code: string | null; unit: string; reel: string | null; free: number; unit_weight: number | null; since: string; sap: string | null };
 export type StubPosition = { id: string; type: string; position: string; main: boolean; per_stub: number; stubs_per_tower: number; site: string; towers: number; needed: number; received: number; shipped: number; mountable: number };
-export type Stubs = { positions: StubPosition[]; types: { type: string; towers: number; needed: number | null; stubs: number | null; ready: number | null }[]; loose: { type: string; position: string; received: number }[] };
+export type StubType = { type: string; towers: number; guyed: boolean; masts: number | null; per_mast: number | null; pin: string | null; listed: boolean; pins_needed: number; pins_received: number; stubs_needed: number | null; stubs_received: number | null; issue: string | null };
+export type Stubs = { positions: StubPosition[]; types: StubType[]; pins: { pin: string; needed: number; received: number; shipped: number }[]; loose: { type: string | null; position: string; received: number }[] };
+/** Item de fundação da torre: nome, pino ou stub, necessário, disponível, expedido e se impede. */
+export type CivilItem = [string, 'pin' | 'stub', number, number, number, boolean];
+export type Civil = { apt: boolean; need: number; have: number; out: number; masts: number | null; pins: number | null; items: CivilItem[]; issue: string | null };
 export type Template = { title?: string; subtitle?: string; logo?: string; approvals?: string[]; price?: number | null };
 export type Request = Partial<Record<'number' | 'requested_on' | 'section' | 'front' | 'requester' | 'role' | 'priority' | 'tower_id' | 'pickup' | 'site' | 'vehicle' | 'reason' | 'details', string>>;
 export const REQUEST_TITLE = 'SOLICITAÇÃO DE MATERIAL'; export const APPROVALS = ['Solicitante', 'Responsável pela obra - lote solicitante', 'Responsável pela obra', 'Conferência do Hub Logístico'];
@@ -24,8 +28,8 @@ export type Stage = 'base' | 'extension' | 'leg' | 'mast' | 'pin' | 'other';
 export type Kit = [Stage, number | null, number];
 /** O que falta por medida. "Impede" indica que nem o saldo do pátio atende; sem ele, há material, mas já destinado a outra torre. */
 export type Lack = [Stage, number | null, number, boolean];
-export type Situation = 'apt' | 'partial' | 'pending' | 'shipped' | 'assembly' | 'done' | 'none';
-export type LineTower = { id: string; s: Situation; apt: boolean; need: number; have: number; out: number; kits: Kit[]; lack: Lack[]; first_on: string | null; ready_on: string | null; plan: string | null };
+export type Situation = 'apt' | 'partial' | 'pending' | 'shipped' | 'none';
+export type LineTower = { id: string; s: Situation; apt: boolean; need: number; have: number; out: number; kits: Kit[]; lack: Lack[]; first_on: string | null; ready_on: string | null; plan: string | null; civil: Civil | null; c: Situation };
 export type Gap = { type: string; volume_id: string | null; label: string; missing: number; towers: number; blocks: number; weight: number | null };
 export type TypeStep = { type: string; guyed: boolean; mast: boolean; shape: import('../three/tower').Shape | null; matrix: 'effective' | 'review' | null; rules: number; waiting: number; pending: number; received: number };
 type LineStatus = { towers: LineTower[]; gaps: Gap[]; types: TypeStep[]; updated_at: string | null };
@@ -33,32 +37,33 @@ type LineStatus = { towers: LineTower[]; gaps: Gap[]; types: TypeStep[]; updated
 export const SITUATION: Record<Situation, { label: string; plural: string; hex: string; glow: string; color: Color; help: string }> = {
   apt: { label: 'Apta para montagem', plural: 'Aptas para montagem', hex: '#15803d', glow: '#34d399', color: 'green', help: 'Todo o material da torre está no pátio e destinado a ela.' },
   partial: { label: 'Material parcial', plural: 'Material parcial', hex: '#d97706', glow: '#fbbf24', color: 'amber', help: 'Parte do material da torre está disponível. Ainda falta algum volume.' },
-  pending: { label: 'Pendente de material', plural: 'Pendentes de material', hex: '#dc2626', glow: '#f87171', color: 'red', help: 'Nenhum volume disponível para a torre, ou montagem parada por pendência.' },
+  pending: { label: 'Pendente de material', plural: 'Pendentes de material', hex: '#dc2626', glow: '#f87171', color: 'red', help: 'Nenhum material disponível para a torre.' },
   shipped: { label: 'Material expedido', plural: 'Material expedido', hex: '#0284c7', glow: '#38bdf8', color: 'blue', help: 'Material completo, com saída do pátio para a torre.' },
-  assembly: { label: 'Em montagem', plural: 'Em montagem', hex: '#2563eb', glow: '#60a5fa', color: 'blue', help: 'Montagem iniciada e apontada.' },
-  done: { label: 'Montagem concluída', plural: 'Montagem concluída', hex: '#7c3aed', glow: '#a78bfa', color: 'violet', help: 'Conclusão apontada, com data.' },
   none: { label: 'Sem informações', plural: 'Sem informações', hex: '#94a3b8', glow: '#94a3b8', color: 'slate', help: 'Falta a matriz de embalagem ou a composição da torre.' } };
 export const SITUATIONS = Object.keys(SITUATION) as Situation[];
-/** Regra única da cor. "stage" vem do apontamento de montagem; o resto, da conta de material. */
-export const situationOf = (x: { need: number; have: number; apt: boolean; out: number }, stage?: string): Situation => stage === 'done' ? 'done' : stage === 'assembly' || stage === 'in_progress' ? 'assembly' : stage === 'pending_issue' ? 'pending' : !x.need ? 'none' : x.apt ? (x.out > 0 ? 'shipped' : 'apt') : x.have > 0 ? 'partial' : 'pending';
-/** Leitura por etapa: onde a torre está no caminho do pátio até a montagem. "Programada" é a que está completa e tem data prevista. */
-export type Phase = 'lack' | 'full' | 'planned' | 'out' | 'building' | 'built' | 'unknown';
-export const PHASE: Record<Phase, { label: string; glow: string; help: string }> = {
-  lack: { label: 'Falta material', glow: '#f87171', help: 'Ainda falta algum volume da composição.' }, full: { label: 'Completa no pátio', glow: '#34d399', help: 'Todo o material disponível, sem data prevista.' }, planned: { label: 'Programada', glow: '#fbbf24', help: 'Material completo e data prevista de montagem.' }, out: { label: 'Material expedido', glow: '#38bdf8', help: 'Material completo, com saída do pátio.' },
-  building: { label: 'Em montagem', glow: '#818cf8', help: 'Montagem iniciada e apontada.' }, built: { label: 'Montagem concluída', glow: '#d8b4fe', help: 'Conclusão apontada, com data.' }, unknown: { label: 'Sem informações', glow: '#94a3b8', help: 'Falta a matriz de embalagem ou a composição da torre.' } };
-export const phaseOf = (s: Situation, planned: boolean): Phase => (s === 'apt' ? (planned ? 'planned' : 'full') : ({ partial: 'lack', pending: 'lack', shipped: 'out', assembly: 'building', done: 'built', none: 'unknown' } as const)[s]);
+/** Regra única da cor. Só conta material: execução de obra não entra. */
+export const situationOf = (x: { need: number; have: number; apt: boolean; out: number }): Situation => !x.need ? 'none' : x.apt ? (x.out > 0 ? 'shipped' : 'apt') : x.have > 0 ? 'partial' : 'pending';
+/** Fundação: a torre só passa a "expedida" quando tudo o que ela precisa já saiu do Hub. */
+export const civilOf = (c: Pick<Civil, 'need' | 'have' | 'apt' | 'out' | 'issue'> | null): Situation => !c || c.issue || !c.need ? 'none' : c.apt ? (c.out >= c.need ? 'shipped' : 'apt') : c.have > 0 ? 'partial' : 'pending';
+/** As duas leituras da linha. São contas separadas: uma torre pode estar apta para a fundação e não para a montagem. */
+export type Reading = 'montagem' | 'fundacao';
+export const stateLabel = (s: Situation, r: Reading) => (s === 'apt' && r === 'fundacao' ? 'Apta para fundação' : SITUATION[s].label);
+export const civilLack = (c: Civil | null | undefined) => (c?.items ?? []).filter((i) => i[2] > i[3]);
+export const civilText = (c: Civil | null | undefined) => c?.issue ?? (civilLack(c).length ? `Falta ${civilLack(c).map((i) => `${i[0]} (${num(i[2] - i[3])})`).join(', ')}` : '');
 export const isReady = (s?: Situation) => s === 'apt' || s === 'shipped'; export const isLacking = (s?: Situation) => s === 'partial' || s === 'pending';
 export const loadPending = async (p: string) => (await run<{ data: EntryRow }[]>(supabase.from('pending_entries').select('data').eq('project_id', p).range(0, 4999))).map((x) => x.data);
 export const usePending = (p: string) => useQuery({ queryKey: ['ops', 'pending', p], queryFn: () => loadPending(p) });
 export const kitKey = (stage: string, measure: number | null) => `${stage}|${measure ?? ''}`;
 export const kitLabel = (stage: string, measure: number | null) => stage === 'base' ? 'TB' : stage === 'pin' ? 'PINO' : `${stage === 'extension' ? 'EXT' : stage === 'leg' ? 'P' : stage === 'mast' ? 'MASTRO' : 'OUTROS'}${measure == null ? '' : ` ${measure.toLocaleString('pt-BR', { minimumFractionDigits: 1 })}`}`;
 export const lackText = (t: LineTower | undefined) => { const l = (t?.lack ?? []).filter((x) => x[3]); return l.length ? `Falta ${l.map((x) => kitLabel(x[0], x[1])).join(', ')}` : ''; };
+/** Indicadores de uma leitura para um conjunto de torres. "Aptas" inclui as que já tiveram o material expedido. */
+export const tally = (list: (LineTower | undefined)[], r: Reading) => { const n = (...s: Situation[]) => list.filter((x) => s.includes((r === 'fundacao' ? x?.c : x?.s) ?? 'none')).length; const ready = n('apt', 'shipped'); return { total: list.length, ready, shipped: n('shipped'), partial: n('partial'), pending: n('pending'), none: n('none'), pct: list.length ? Math.floor((ready / list.length) * 100) : 0 }; };
 export const kitsText = (t: LineTower | undefined, stage: Stage) => (t?.kits ?? []).filter((k) => k[0] === stage).map(([, m, q]) => `${q}x ${num(m)} m`).join(', ');
 export const percent = (t: { need: number; have: number } | undefined) => (t?.need ? Math.floor((t.have / t.need) * 100) : 0);
 /** Situação da linha calculada pelo banco. Toda gravação refaz a conta lá; a tela só lê o resultado. */
 export function useLine(p?: string) {
   const q = useQuery({ queryKey: ['ops', 'line_status', p], enabled: Boolean(p), queryFn: () => rpc<LineStatus>('line_status', { p_project: p }), staleTime: 15_000 });
-  const data = useMemo(() => { if (!q.data) return undefined; const towers = q.data.towers.map((t) => ({ ...t, out: t.out ?? 0, s: situationOf({ ...t, out: t.out ?? 0 }, t.s === 'pending' && t.apt ? 'pending_issue' : t.s) })); return { ...q.data, towers, by: new Map(towers.map((t) => [t.id, t])) }; }, [q.data]);
+  const data = useMemo(() => { if (!q.data) return undefined; const towers = q.data.towers.map((t) => ({ ...t, s: situationOf(t), c: civilOf(t.civil) })); return { ...q.data, towers, by: new Map(towers.map((t) => [t.id, t])) }; }, [q.data]);
   return { data, types: q.data?.types ?? [], isLoading: q.isLoading, error: q.error, refetch: q.refetch };
 }
 export type Line = NonNullable<ReturnType<typeof useLine>['data']>;

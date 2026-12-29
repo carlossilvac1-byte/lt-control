@@ -65,7 +65,7 @@ Execute `supabase/migrations/20261230100000_motor_aptidao.sql` uma vez no *SQL E
 Execute `supabase/migrations/20261229100000_mapa_montagem.sql` uma vez no *SQL Editor*.
 
 - **Composição de Torres > Mapa de montagem:** todas as torres na ordem da linha, com Necessário, Aptas e Falta por tipo. A conta é refeita sozinha a cada lançamento ou saída.
-- **Regra:** percorre as torres na ordem da linha. A torre que fecha consome o saldo; a que não fecha não consome e mostra o que falta (TB, PINO, EXT, P). O pino entra na conta das estaiadas quando a posição está cadastrada em stubs.
+- **Regra:** percorre as torres na ordem da linha. A torre que fecha consome o saldo; a que não fecha não consome e mostra o que falta (TB, PINO, EXT, P). O pino entra na conta das estaiadas pela quantidade de mastros.
 - **Status por torre:** tabela com o necessário por medida, a resposta "Montagem?" e exportação.
 - **Matriz nova:** *Confirmar matriz* aprova matriz e regras em um passo, para quem tem a permissão. Nas estaiadas, confirme a altura do mastro sem extensão. As linhas da planilha que esperavam essa matriz entram no estoque sozinhas.
 
