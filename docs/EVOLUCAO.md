@@ -109,3 +109,5 @@ Satélite e nomes (Esri) sobre o relevo público (Terrain Tiles), com as torres 
 ## Lote com mais de um trecho
 
 Cada trecho é uma linha em `lots`, com a própria lista de construção; o estoque é do projeto. Torre de mesmo número em trechos diferentes recebe o código do trecho no nome (`private.tower_name`). A leitura da lista reconhece pórtico com nome próprio na primeira linha e recusa a coluna do tipo igual à do número. A mesma revisão pode ser relida: a leitura anterior fica como substituída.
+
+O trecho aberto (`src/lib/trecho.ts`) é escolhido no topo e vale para Dashboard, Ambiente 3D/4D, Controle de stubs e Estoque por torre. O Dashboard mostra o avanço de material de cada trecho cadastrado, inclusive os que ainda não têm lista. Recebimento, saída e pátio continuam sendo do lote inteiro.

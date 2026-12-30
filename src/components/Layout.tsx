@@ -1,3 +1,4 @@
+import { setTrecho, trechoName, useTrecho } from '../lib/trecho';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -65,7 +66,7 @@ export function Layout() {
   const [menu, setMenu] = useState(false); const [search, setSearch] = useState(false); const [slim, setSlim] = useState(() => { try { return localStorage.getItem(KEY) === 'recolhido'; } catch { return false; } });
   const fold = () => { setSlim(!slim); try { localStorage.setItem(KEY, slim ? 'aberto' : 'recolhido'); } catch { /* preferência opcional */ } };
   useEffect(() => { const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch(true); } }; window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key); }, []);
-  const admin = Boolean(me?.is_admin), role = admin ? 'Administrador' : (project && me?.permissions[project.id]?.role) || 'Sem projeto vinculado', name = me?.full_name || me?.email || ''; const full = pathname.startsWith('/ambiente'); const lots = project?.lots.map((l) => l.code).join(', ');
+  const admin = Boolean(me?.is_admin), role = admin ? 'Administrador' : (project && me?.permissions[project.id]?.role) || 'Sem projeto vinculado', name = me?.full_name || me?.email || ''; const full = pathname.startsWith('/ambiente'); const trecho = useTrecho(project), many = (project?.lots.length ?? 0) > 1, lots = project?.lots.map((l) => l.code).join(', ');
   return (
     <div className={`min-h-dvh ${slim ? 'lg:pl-15' : 'lg:pl-58'}`}>
       {menu && <div className="fixed inset-0 z-20 bg-navy/45 lg:hidden" onClick={() => setMenu(false)} />}
@@ -81,9 +82,9 @@ export function Layout() {
       </aside>
       <header className="sticky top-0 z-10 h-14 bg-white border-b border-[#c3ccd6] flex items-center gap-3 px-3 lg:px-6">
         <button type="button" aria-label="Abrir menu" onClick={() => setMenu(true)} className="lg:hidden p-1.5"><Menu size={20} /></button>
-        {projects.length > 0 && <div className="min-w-0 flex items-center gap-3 basis-[460px]"><select aria-label="Projeto aberto" title={project?.name} value={project?.id} onChange={(e) => select(e.target.value)} className="input font-semibold min-w-0">
+        {projects.length > 0 && <div className="min-w-0 flex items-center gap-3 basis-[620px]"><select aria-label="Projeto aberto" title={project?.name} value={project?.id} onChange={(e) => select(e.target.value)} className="input font-semibold min-w-0">
             {projects.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
-          </select>{lots && <p className="max-xl:hidden whitespace-nowrap leading-4 text-[13px]"><span className="block text-muted">Contrato/Lote</span><strong>{lots}</strong></p>}</div>}
+          </select>{project && many && <select aria-label="Trecho aberto" title="Trecho da linha" value={trecho} onChange={(e) => setTrecho(project, e.target.value)} className={`input font-semibold w-44 max-sm:w-28 shrink-0 ${trecho ? 'border-brand-dark! bg-teal-50!' : ''}`}><option value="">Todos os trechos</option>{project.lots.map((l) => <option key={l.code} value={l.code}>{trechoName(project, l.code)}</option>)}</select>}{!many && lots && <p className="max-xl:hidden whitespace-nowrap leading-4 text-[13px]"><span className="block text-muted">Contrato/Lote</span><strong>{lots}</strong></p>}</div>}
         <button type="button" onClick={() => setSearch(true)} className="ml-auto h-8.5 px-2.5 rounded-sm border border-[#b9c4cf] text-muted flex items-center gap-2 hover:border-[#8c9aa8] md:w-72"><Search size={15} /><span className="max-md:sr-only truncate">Pesquisar no sistema</span><kbd className="max-md:hidden ml-auto font-sans text-[12px] whitespace-nowrap">Ctrl K</kbd></button>
         <Drop label={notices.length ? `Notificações: ${notices.length} avisos` : 'Notificações'} className="w-96 max-w-[calc(100vw-24px)] max-sm:fixed max-sm:right-3" button={<><Bell size={18} />{notices.length > 0 && <span className="absolute right-0 top-0 min-w-4.5 h-4.5 px-1 rounded-full bg-red-700 text-white text-[11px] leading-4.5 font-semibold text-center">{notices.length}</span>}</>}>{(close) => <><p className="px-4 py-2 font-semibold border-b border-line bg-head">Notificações</p>{notices.length ? <ul className="max-h-96 overflow-y-auto divide-y divide-line">{notices.map((n) => <li key={n.text}><Link to={n.to} onClick={close} className="block px-4 py-2 hover:bg-canvas"><strong>{num(n.count)}</strong> {n.text}</Link></li>)}</ul> : <p className="p-4 text-muted">Nada pendente neste projeto.</p>}</>}</Drop>
         {<Link to="/administracao" aria-label="Configurações" title="Configurações" className="h-9 px-2 rounded-sm flex items-center hover:bg-canvas max-sm:hidden"><Settings size={18} /></Link>}
