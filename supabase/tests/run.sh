@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 DB=${TEST_DB:-lt_control_test}
 export PGOPTIONS='-c client_min_messages=warning'
 psql -qX -d postgres -c "drop database if exists $DB with (force)" -c "create database $DB"
+# As regras usam a data de Brasília; os testes também, senão falham entre 21h e meia-noite.
+psql -qX -d postgres -c "alter database $DB set timezone = 'America/Sao_Paulo'"
 P="psql -qX -v ON_ERROR_STOP=1 -d $DB"
 $P -f tests/shim.sql
 for f in migrations/*.sql; do $P -1 -f "$f"; done
